@@ -87,9 +87,20 @@ COL_FORMAT = 1
 COL_TITLEID = 2
 COL_TITLE = 3
 COL_REGION = 4
-COL_SIZE = 5
-COL_STATUS = 6
-COLUMNS = ['File', 'Fmt', 'Title ID', 'Game Title', 'Region', 'Size', 'Status']
+COL_DISC_SIZE = 5
+COL_FILE_SIZE = 6
+COL_STATUS = 7
+COLUMNS = ['File', 'Fmt', 'Title ID', 'Game Title', 'Region', 'Disc Size', 'File Size', 'Status']
+
+
+def _fmt_size(n):
+    if n >= 1024 ** 3:
+        return f"{n / (1024 ** 3):.2f} GB"
+    elif n >= 1024 ** 2:
+        return f"{n / (1024 ** 2):.1f} MB"
+    elif n >= 1024:
+        return f"{n / 1024:.0f} KB"
+    return f"{n} B"
 
 
 class DiscEntry:
@@ -103,6 +114,7 @@ class DiscEntry:
         self.game_name = ''
         self.region = ''
         self.disc_size = 0
+        self.file_size = 0
         self.dual_layer = False
         self.multi_disc = False
         self.supported = True
@@ -133,14 +145,18 @@ class DiscEntry:
                     self.disc_size = r.disc_size
                     self.dual_layer = is_dual_layer(r.disc_size)
             self.region = get_region(self.disc_id)
+            self.file_size = os.path.getsize(self.path)
         except Exception as e:
             self.error = str(e)
             self.supported = False
 
     @property
-    def size_str(self):
-        gb = self.disc_size / (1024 ** 3)
-        return f"{gb:.2f} GB"
+    def disc_size_str(self):
+        return _fmt_size(self.disc_size)
+
+    @property
+    def file_size_str(self):
+        return _fmt_size(self.file_size)
 
     @property
     def status_str(self):
@@ -273,27 +289,28 @@ class ConvertDialog(QDialog):
         name_group.setLayout(name_layout)
         layout.addWidget(name_group)
 
-        # Conversion options
-        opts_group = QGroupBox("Options")
-        opts_layout = QFormLayout()
-
+        # ISO options
+        self._iso_group = QGroupBox("ISO Options")
+        iso_layout = QFormLayout()
         self.junk_check = QCheckBox("Regenerate junk data")
         self.junk_check.setChecked(settings.get('regen_junk', False))
-        opts_layout.addRow(self.junk_check)
+        iso_layout.addRow(self.junk_check)
+        self._iso_group.setLayout(iso_layout)
+        layout.addWidget(self._iso_group)
 
+        # RVZ options
+        self._rvz_group = QGroupBox("RVZ Options")
+        rvz_layout = QFormLayout()
         self.comp_combo = QComboBox()
         self.comp_combo.addItems(list(COMP_OPTIONS.keys()))
         self.comp_combo.setCurrentText(settings.get('compression', 'zstd'))
-        opts_layout.addRow("Compression:", self.comp_combo)
-
+        rvz_layout.addRow("Compression:", self.comp_combo)
         self.level_spin = QSpinBox()
         self.level_spin.setRange(1, 22)
         self.level_spin.setValue(settings.get('comp_level', 5))
-        opts_layout.addRow("Level:", self.level_spin)
-
-        opts_group.setLayout(opts_layout)
-        layout.addWidget(opts_group)
-        self._opts_group = opts_group
+        rvz_layout.addRow("Level:", self.level_spin)
+        self._rvz_group.setLayout(rvz_layout)
+        layout.addWidget(self._rvz_group)
 
         # Output dir display
         dir_label = QLabel(f"Output directory: {out_dir}")
@@ -322,11 +339,8 @@ class ConvertDialog(QDialog):
                                 self._first.region, fmt)
         self.preview_label.setText(f"{folder}/{fname}")
 
-        is_rvz = (self.fmt_combo.currentText() == 'RVZ')
-        is_iso = (self.fmt_combo.currentText() == 'ISO')
-        self.comp_combo.setEnabled(is_rvz)
-        self.level_spin.setEnabled(is_rvz)
-        self.junk_check.setEnabled(is_iso)
+        self._iso_group.setVisible(self.fmt_combo.currentText() == 'ISO')
+        self._rvz_group.setVisible(self.fmt_combo.currentText() == 'RVZ')
 
     def get_result(self):
         return {
@@ -456,7 +470,8 @@ class WiiToolsGUI(QMainWindow):
         hdr.resizeSection(COL_FORMAT, 45)
         hdr.resizeSection(COL_TITLE, 180)
         hdr.resizeSection(COL_REGION, 50)
-        hdr.resizeSection(COL_SIZE, 65)
+        hdr.resizeSection(COL_DISC_SIZE, 70)
+        hdr.resizeSection(COL_FILE_SIZE, 70)
         hdr.resizeSection(COL_STATUS, 100)
 
         self.tree.itemChanged.connect(self._on_item_changed)
@@ -551,7 +566,8 @@ class WiiToolsGUI(QMainWindow):
             info_sub = menu.addMenu("Info")
             for label in [f"ID: {entry.disc_id}", f"Title: {entry.game_name}",
                           f"Region: {entry.region}", f"Format: {entry.format}",
-                          f"Size: {entry.size_str}"]:
+                          f"Disc: {entry.disc_size_str}",
+                          f"File: {entry.file_size_str}"]:
                 a = info_sub.addAction(label)
                 a.setEnabled(False)
             if entry.dual_layer:
@@ -656,8 +672,18 @@ class WiiToolsGUI(QMainWindow):
             self._add_entry(p, parent=parent_item)
 
         self._update_folder_checks()
+        self._update_folder_counts()
         self.tree.blockSignals(False)
         self.status.setText(f"Loaded {len(found)} files from {folder_name}")
+
+    def _update_folder_counts(self):
+        for fid in self.folders:
+            item = self._find_item_by_id(fid)
+            if not item:
+                continue
+            n = len(self._get_folder_children(item))
+            if n > 0:
+                item.setText(COL_STATUS, f'{n} image{"s" if n != 1 else ""}')
 
     def _add_entry(self, path, parent=None):
         for iid, entry in self.entries.items():
@@ -679,7 +705,8 @@ class WiiToolsGUI(QMainWindow):
         item.setText(COL_TITLE, entry.game_name)
         item.setText(COL_REGION, entry.region)
         item.setText(COL_TITLEID, entry.disc_id)
-        item.setText(COL_SIZE, entry.size_str)
+        item.setText(COL_DISC_SIZE, entry.disc_size_str)
+        item.setText(COL_FILE_SIZE, entry.file_size_str)
         item.setText(COL_STATUS, entry.status_str)
 
         if not entry.supported or entry.multi_disc:
