@@ -42,5 +42,12 @@ def format_template(template, disc_id, game_name, region, fmt):
 
 
 def _safe_filename(name):
-    bad = '<>:"/\\|?*'
-    return ''.join(c if c not in bad else '_' for c in name).strip('. ')
+    bad = '<>:"/\\|?*!#$&\'@^`~{}[]'
+    name = ''.join(c if c not in bad else '_' for c in name)
+    name = name.strip('. ')
+    reserved = {'CON', 'PRN', 'AUX', 'NUL',
+                'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+                'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9'}
+    if name.upper() in reserved:
+        name = '_' + name
+    return name or 'Unknown'

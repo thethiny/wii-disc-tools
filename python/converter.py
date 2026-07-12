@@ -474,6 +474,29 @@ CONVERTERS = {
 }
 
 
+def convert_direct(src_path, dst_path, dst_format, opts=None, progress_cb=None):
+    """Non-generator conversion — calls C directly. Use from background threads."""
+    if opts is None:
+        opts = ConversionOptions()
+    src_format = detect_format(src_path)
+    if not src_format:
+        raise ValueError(f"Cannot detect format: {src_path}")
+
+    native = get_native()
+    key = (src_format, dst_format)
+
+    if key == ('ISO', 'WBFS'):
+        native.convert_iso_to_wbfs(src_path, dst_path, opts.disc_size,
+                                   opts.sec_shift, progress_cb)
+    elif key == ('WBFS', 'ISO'):
+        native.convert_wbfs_to_iso(src_path, dst_path, opts.regen_junk,
+                                   progress_cb)
+    else:
+        for done, total, msg in CONVERTERS[key](src_path, dst_path, opts):
+            if progress_cb:
+                progress_cb(done, total)
+
+
 def convert(src_path, dst_path, dst_format, opts=None, cancel=None):
     src_format = detect_format(src_path)
     if not src_format:

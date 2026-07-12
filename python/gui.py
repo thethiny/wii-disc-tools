@@ -1,11 +1,19 @@
-"""Tkinter GUI for the Wii Disc Image Converter."""
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-import threading
+"""PyQt6 GUI for the Wii Disc Image Converter."""
 import os
 import time
+import threading
 
-from .converter import (detect_format, convert, ConversionOptions, CONVERTERS)
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QTreeWidget, QTreeWidgetItem, QMenuBar,
+    QMenu, QFileDialog, QMessageBox, QVBoxLayout, QHBoxLayout, QWidget,
+    QProgressBar, QLabel, QDialog, QFormLayout, QComboBox, QSpinBox,
+    QCheckBox, QLineEdit, QDialogButtonBox, QGroupBox, QHeaderView,
+)
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QSettings
+from PyQt6.QtGui import QAction, QColor, QKeySequence
+
+from .converter import (detect_format, convert, convert_direct,
+                        ConversionOptions, CONVERTERS)
 from .discinfo import (get_region, get_game_name, get_disc_id, is_dual_layer,
                        format_template)
 from .rvz import COMP_NONE, COMP_BZIP2, COMP_LZMA, COMP_ZSTD
@@ -14,6 +22,74 @@ SUPPORTED_EXTS = {'.iso', '.wbfs', '.rvz'}
 FORMATS = ['ISO', 'WBFS', 'RVZ']
 COMP_OPTIONS = {'none': COMP_NONE, 'bzip2': COMP_BZIP2,
                 'lzma': COMP_LZMA, 'zstd': COMP_ZSTD}
+
+TWITTER_DARK = """
+QMainWindow, QWidget { background-color: #15202B; color: #E7E9EA; }
+QMenuBar { background-color: #192734; color: #E7E9EA; border-bottom: 1px solid #38444D; }
+QMenuBar::item:selected { background-color: #1DA1F2; color: #FFFFFF; }
+QMenu { background-color: #192734; color: #E7E9EA; border: 1px solid #38444D; padding: 4px 0; }
+QMenu::item { padding: 6px 24px 6px 12px; min-width: 160px; }
+QMenu::item:selected { background-color: #1DA1F2; color: #FFFFFF; }
+QMenu::item:disabled { color: #536471; }
+QMenu::separator { background-color: #38444D; height: 1px; margin: 4px 8px; }
+QTreeWidget { background-color: #192734; color: #E7E9EA; border: 1px solid #38444D;
+              alternate-background-color: #1B2836; font-size: 13px; }
+QTreeWidget::item { padding: 3px 0; }
+QTreeWidget::item:selected { background-color: #253341; color: #FFFFFF; }
+QTreeWidget::item:hover { background-color: #1E2D3D; }
+QHeaderView::section { background-color: #1B2836; color: #8B98A5; border: none;
+                        border-right: 1px solid #38444D; border-bottom: 1px solid #38444D;
+                        padding: 5px 8px; font-weight: bold; font-size: 12px; }
+QProgressBar { background-color: #192734; border: 1px solid #38444D; border-radius: 4px;
+               height: 18px; text-align: center; color: #E7E9EA; font-size: 11px; }
+QProgressBar::chunk { background-color: #1DA1F2; border-radius: 3px; }
+QLabel { color: #E7E9EA; font-size: 13px; }
+QLabel#status { color: #8B98A5; font-size: 12px; }
+QLabel#header { color: #1DA1F2; font-size: 16px; font-weight: bold; }
+QDialog { background-color: #15202B; color: #E7E9EA; }
+QGroupBox { border: 1px solid #38444D; border-radius: 6px; margin-top: 8px;
+            padding-top: 16px; color: #1DA1F2; font-weight: bold; }
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; }
+QLineEdit, QComboBox { background-color: #192734; color: #E7E9EA;
+    border: 1px solid #38444D; border-radius: 4px; padding: 4px 8px; }
+QLineEdit:focus, QComboBox:focus { border-color: #1DA1F2; }
+QComboBox::drop-down { border: none; }
+QSpinBox { background-color: #192734; color: #E7E9EA;
+    border: 1px solid #38444D; border-radius: 4px; padding: 4px 4px 4px 8px; }
+QSpinBox:focus { border-color: #1DA1F2; }
+QSpinBox::up-button { background-color: #253341; border: none; border-left: 1px solid #38444D;
+    width: 20px; border-top-right-radius: 3px; }
+QSpinBox::down-button { background-color: #253341; border: none; border-left: 1px solid #38444D;
+    width: 20px; border-bottom-right-radius: 3px; }
+QSpinBox::up-button:hover, QSpinBox::down-button:hover { background-color: #1DA1F2; }
+QSpinBox::up-arrow { image: none; border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-bottom: 5px solid #E7E9EA; width: 0; height: 0; }
+QSpinBox::down-arrow { image: none; border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-top: 5px solid #E7E9EA; width: 0; height: 0; }
+QComboBox QAbstractItemView { background-color: #192734; color: #E7E9EA;
+    selection-background-color: #1DA1F2; border: 1px solid #38444D; }
+QCheckBox { color: #E7E9EA; spacing: 6px; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 2px solid #38444D;
+    border-radius: 3px; background-color: #192734; }
+QCheckBox::indicator:checked { background-color: #1DA1F2; border-color: #1DA1F2; }
+QPushButton, QDialogButtonBox QPushButton { background-color: #192734; color: #E7E9EA;
+    border: 1px solid #38444D; border-radius: 6px; padding: 6px 16px; font-weight: bold; }
+QPushButton:hover { background-color: #253341; }
+QPushButton:pressed { background-color: #1DA1F2; color: #FFFFFF; }
+QScrollBar:vertical { background: #15202B; width: 10px; border: none; }
+QScrollBar::handle:vertical { background: #38444D; border-radius: 5px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: #536471; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+"""
+
+COL_FILE = 0
+COL_FORMAT = 1
+COL_TITLEID = 2
+COL_TITLE = 3
+COL_REGION = 4
+COL_SIZE = 5
+COL_STATUS = 6
+COLUMNS = ['File', 'Fmt', 'Title ID', 'Game Title', 'Region', 'Size', 'Status']
 
 
 class DiscEntry:
@@ -42,8 +118,6 @@ class DiscEntry:
                     self.game_name = r.disc_name
                     self.disc_size = r.disc_size
                     self.dual_layer = is_dual_layer(r.disc_size)
-                    # Multi-disc: check if file has >1 disc slot occupied
-                    # For now, single-disc files are all we see
             elif self.format == 'ISO':
                 from .iso import IsoReader
                 with IsoReader(self.path) as r:
@@ -80,484 +154,660 @@ class DiscEntry:
         return ' | '.join(parts)
 
 
-class WiiToolsGUI:
+class SettingsDialog(QDialog):
+    def __init__(self, parent, settings):
+        super().__init__(parent)
+        self.setWindowTitle("Settings")
+        self.setMinimumWidth(420)
+        self.settings = dict(settings)
+
+        layout = QVBoxLayout(self)
+
+        # Output format
+        fmt_group = QGroupBox("Default Output")
+        fmt_layout = QFormLayout()
+        self.fmt_combo = QComboBox()
+        self.fmt_combo.addItems(FORMATS)
+        self.fmt_combo.setCurrentText(self.settings.get('output_format', 'WBFS'))
+        fmt_layout.addRow("Default format:", self.fmt_combo)
+
+        self.folder_tmpl = QLineEdit(self.settings.get('folder_template',
+                                     '{GAMENAME} ({REGION}) [{TITLEID}]'))
+        fmt_layout.addRow("Folder template:", self.folder_tmpl)
+        self.file_tmpl = QLineEdit(self.settings.get('file_template',
+                                   '{TITLEID}.{FORMAT}'))
+        fmt_layout.addRow("File template:", self.file_tmpl)
+        fmt_group.setLayout(fmt_layout)
+        layout.addWidget(fmt_group)
+
+        # Conversion
+        conv_group = QGroupBox("Conversion")
+        conv_layout = QFormLayout()
+        self.junk_check = QCheckBox("Regenerate junk data (ISO output)")
+        self.junk_check.setChecked(self.settings.get('regen_junk', False))
+        conv_layout.addRow(self.junk_check)
+
+        self.comp_combo = QComboBox()
+        self.comp_combo.addItems(list(COMP_OPTIONS.keys()))
+        self.comp_combo.setCurrentText(self.settings.get('compression', 'zstd'))
+        conv_layout.addRow("RVZ Compression:", self.comp_combo)
+
+        self.level_spin = QSpinBox()
+        self.level_spin.setRange(1, 22)
+        self.level_spin.setValue(self.settings.get('comp_level', 5))
+        conv_layout.addRow("Compression level:", self.level_spin)
+        conv_group.setLayout(conv_layout)
+        layout.addWidget(conv_group)
+
+        # Scanning
+        scan_group = QGroupBox("Folder Scanning")
+        scan_layout = QFormLayout()
+        self.depth_spin = QSpinBox()
+        self.depth_spin.setRange(0, 99)
+        self.depth_spin.setSpecialValueText("No subfolders")
+        self.depth_spin.setValue(self.settings.get('scan_depth', 0))
+        scan_layout.addRow("Nesting depth:", self.depth_spin)
+        scan_group.setLayout(scan_layout)
+        layout.addWidget(scan_group)
+
+        # Buttons
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok |
+            QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def get_settings(self):
+        return {
+            'output_format': self.fmt_combo.currentText(),
+            'folder_template': self.folder_tmpl.text(),
+            'file_template': self.file_tmpl.text(),
+            'regen_junk': self.junk_check.isChecked(),
+            'compression': self.comp_combo.currentText(),
+            'comp_level': self.level_spin.value(),
+            'scan_depth': self.depth_spin.value(),
+        }
+
+
+class ConvertDialog(QDialog):
+    def __init__(self, parent, target_fmt, n_files, first_entry, settings, out_dir):
+        super().__init__(parent)
+        self.setWindowTitle("Confirm Conversion")
+        self.setMinimumWidth(500)
+        self._first = first_entry
+        self._out_dir = out_dir
+
+        layout = QVBoxLayout(self)
+
+        summary = QLabel(f"Converting {n_files} file{'s' if n_files > 1 else ''}")
+        summary.setStyleSheet("font-size: 14px; font-weight: bold; color: #1DA1F2;")
+        layout.addWidget(summary)
+
+        # Format
+        fmt_group = QGroupBox("Format")
+        fmt_layout = QFormLayout()
+        self.fmt_combo = QComboBox()
+        self.fmt_combo.addItems(FORMATS)
+        self.fmt_combo.setCurrentText(target_fmt)
+        self.fmt_combo.currentTextChanged.connect(self._update_preview)
+        fmt_layout.addRow("Output format:", self.fmt_combo)
+        fmt_group.setLayout(fmt_layout)
+        layout.addWidget(fmt_group)
+
+        # Output naming
+        name_group = QGroupBox("Output Naming")
+        name_layout = QFormLayout()
+        self.folder_tmpl = QLineEdit(settings.get('folder_template',
+                                     '{GAMENAME} ({REGION}) [{TITLEID}]'))
+        self.folder_tmpl.textChanged.connect(self._update_preview)
+        name_layout.addRow("Folder:", self.folder_tmpl)
+        self.file_tmpl = QLineEdit(settings.get('file_template',
+                                   '{TITLEID}.{FORMAT}'))
+        self.file_tmpl.textChanged.connect(self._update_preview)
+        name_layout.addRow("File:", self.file_tmpl)
+
+        self.preview_label = QLabel()
+        self.preview_label.setStyleSheet("color: #00BA7C; font-size: 12px;")
+        name_layout.addRow("Preview:", self.preview_label)
+        name_group.setLayout(name_layout)
+        layout.addWidget(name_group)
+
+        # Conversion options
+        opts_group = QGroupBox("Options")
+        opts_layout = QFormLayout()
+
+        self.junk_check = QCheckBox("Regenerate junk data")
+        self.junk_check.setChecked(settings.get('regen_junk', False))
+        opts_layout.addRow(self.junk_check)
+
+        self.comp_combo = QComboBox()
+        self.comp_combo.addItems(list(COMP_OPTIONS.keys()))
+        self.comp_combo.setCurrentText(settings.get('compression', 'zstd'))
+        opts_layout.addRow("Compression:", self.comp_combo)
+
+        self.level_spin = QSpinBox()
+        self.level_spin.setRange(1, 22)
+        self.level_spin.setValue(settings.get('comp_level', 5))
+        opts_layout.addRow("Level:", self.level_spin)
+
+        opts_group.setLayout(opts_layout)
+        layout.addWidget(opts_group)
+        self._opts_group = opts_group
+
+        # Output dir display
+        dir_label = QLabel(f"Output directory: {out_dir}")
+        dir_label.setStyleSheet("color: #8B98A5; font-size: 11px;")
+        dir_label.setWordWrap(True)
+        layout.addWidget(dir_label)
+
+        # Buttons
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok |
+            QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Convert")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._update_preview()
+
+    def _update_preview(self):
+        fmt = self.fmt_combo.currentText().lower()
+        folder = format_template(self.folder_tmpl.text(),
+                                 self._first.disc_id, self._first.game_name,
+                                 self._first.region, fmt)
+        fname = format_template(self.file_tmpl.text(),
+                                self._first.disc_id, self._first.game_name,
+                                self._first.region, fmt)
+        self.preview_label.setText(f"{folder}/{fname}")
+
+        is_rvz = (self.fmt_combo.currentText() == 'RVZ')
+        is_iso = (self.fmt_combo.currentText() == 'ISO')
+        self.comp_combo.setEnabled(is_rvz)
+        self.level_spin.setEnabled(is_rvz)
+        self.junk_check.setEnabled(is_iso)
+
+    def get_result(self):
+        return {
+            'target_fmt': self.fmt_combo.currentText(),
+            'folder_template': self.folder_tmpl.text(),
+            'file_template': self.file_tmpl.text(),
+            'regen_junk': self.junk_check.isChecked(),
+            'compression': self.comp_combo.currentText(),
+            'comp_level': self.level_spin.value(),
+        }
+
+
+class ProgressSignals(QObject):
+    progress = pyqtSignal(float, str)
+    finished = pyqtSignal(str, bool)
+
+
+class WiiToolsGUI(QMainWindow):
     def __init__(self):
-        self.root = tk.Tk()
-        self.root.title("Wii Disc Image Converter")
-        self.root.geometry("900x620")
-        self.root.minsize(750, 500)
-        self.root.configure(bg='#15202B')
+        super().__init__()
+        self.setWindowTitle("Wii Disc Image Converter")
+        self.resize(1000, 640)
+        self.setMinimumSize(800, 500)
 
-        self._style = ttk.Style()
-        self._style.theme_use('clam')
-        self._configure_theme()
-
-        self.entries = {}       # tree item id -> DiscEntry
-        self.folders = {}       # tree item id -> folder path
-        self.checked = set()    # set of tree item ids that are checked
+        self.entries = {}
+        self.folders = {}
+        self.checked = set()
         self._cancel_flag = False
         self._thread = None
-        self._last_output_dir = ''
-        self._last_load_dir = ''
+
+        self._qsettings = QSettings('WiiTools', 'WiiDiscConverter')
+        self._load_settings()
+
+        self._signals = ProgressSignals()
+        self._signals.progress.connect(self._on_progress)
+        self._signals.finished.connect(self._on_finished)
 
         self._build_menu()
         self._build_ui()
 
-    # ---- Theme ----
+    def _load_settings(self):
+        qs = self._qsettings
+        self._last_output_dir = qs.value('last_output_dir', '', str)
+        self._last_load_dir = qs.value('last_load_dir', '', str)
+        self.settings = {
+            'output_format': qs.value('output_format', 'WBFS', str),
+            'folder_template': qs.value('folder_template',
+                                        '{GAMENAME} ({REGION}) [{TITLEID}]', str),
+            'file_template': qs.value('file_template', '{TITLEID}.{FORMAT}', str),
+            'regen_junk': qs.value('regen_junk', False, bool),
+            'compression': qs.value('compression', 'zstd', str),
+            'comp_level': qs.value('comp_level', 5, int),
+            'scan_depth': qs.value('scan_depth', 0, int),
+        }
+        geo = qs.value('geometry')
+        if geo:
+            self.restoreGeometry(geo)
 
-    def _configure_theme(self):
-        s = self._style
-        bg = '#15202B'
-        fg = '#E7E9EA'
-        fg_dim = '#8B98A5'
-        accent = '#1DA1F2'
-        surface = '#192734'
-        border = '#38444D'
-        green = '#00BA7C'
-        yellow = '#FFAD1F'
-        red = '#F4212E'
+    def _save_settings(self):
+        qs = self._qsettings
+        qs.setValue('last_output_dir', self._last_output_dir)
+        qs.setValue('last_load_dir', self._last_load_dir)
+        for k, v in self.settings.items():
+            qs.setValue(k, v)
+        qs.setValue('geometry', self.saveGeometry())
 
-        s.configure('.', background=bg, foreground=fg, fieldbackground=surface,
-                    bordercolor=border, troughcolor=surface)
-        s.configure('TFrame', background=bg)
-        s.configure('TLabel', background=bg, foreground=fg, font=('Segoe UI', 10))
-        s.configure('TButton', background=surface, foreground=fg,
-                    font=('Segoe UI', 10, 'bold'), padding=(12, 6),
-                    bordercolor=border)
-        s.map('TButton',
-              background=[('active', accent), ('disabled', '#1B2836')],
-              foreground=[('active', '#FFFFFF'), ('disabled', '#536471')])
-        s.configure('Accent.TButton', background=accent, foreground='#FFFFFF')
-        s.map('Accent.TButton',
-              background=[('active', '#1A8CD8'), ('disabled', '#1B2836')],
-              foreground=[('active', '#FFFFFF'), ('disabled', '#536471')])
-        s.configure('TCheckbutton', background=bg, foreground=fg,
-                    font=('Segoe UI', 10))
-        s.configure('TCombobox', fieldbackground=surface, foreground=fg)
-        s.configure('TEntry', fieldbackground=surface, foreground=fg)
-        s.configure('TLabelframe', background=bg, foreground=accent,
-                    font=('Segoe UI', 10, 'bold'))
-        s.configure('TLabelframe.Label', background=bg, foreground=accent)
-        s.configure('Header.TLabel', font=('Segoe UI', 13, 'bold'),
-                    foreground=accent)
-        s.configure('Info.TLabel', foreground=fg_dim, font=('Segoe UI', 9))
-        s.configure('Preview.TLabel', foreground=green, font=('Segoe UI', 9))
-        s.configure('Status.TLabel', foreground=yellow, font=('Segoe UI', 9))
-        s.configure('green.Horizontal.TProgressbar',
-                    troughcolor=surface, background=accent)
-
-        s.configure('Treeview', background=surface, foreground=fg,
-                    fieldbackground=surface, font=('Segoe UI', 10),
-                    rowheight=24)
-        s.configure('Treeview.Heading', background='#1B2836', foreground=fg_dim,
-                    font=('Segoe UI', 10, 'bold'))
-        s.map('Treeview', background=[('selected', '#253341')],
-              foreground=[('selected', '#FFFFFF')])
-
-    # ---- Menu Bar ----
+    def closeEvent(self, event):
+        self._save_settings()
+        super().closeEvent(event)
 
     def _build_menu(self):
-        menubar = tk.Menu(self.root, bg='#192734', fg='#E7E9EA',
-                          activebackground='#1DA1F2', activeforeground='#FFFFFF',
-                          relief='flat')
+        mb = self.menuBar()
 
-        file_menu = tk.Menu(menubar, tearoff=0, bg='#192734', fg='#E7E9EA',
-                            activebackground='#1DA1F2', activeforeground='#FFFFFF')
-        file_menu.add_command(label="Load File...", command=self._load_file,
-                              accelerator="Ctrl+O")
-        file_menu.add_command(label="Load Folder...", command=self._load_folder,
-                              accelerator="Ctrl+Shift+O")
-        file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self.root.quit)
-        menubar.add_cascade(label="File", menu=file_menu)
+        file_menu = mb.addMenu("&File")
+        a = file_menu.addAction("Load File...")
+        a.setShortcut(QKeySequence("Ctrl+O"))
+        a.triggered.connect(self._load_file)
+        a = file_menu.addAction("Load Folder...")
+        a.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        a.triggered.connect(self._load_folder)
+        file_menu.addSeparator()
+        file_menu.addAction("Exit", self.close)
 
-        edit_menu = tk.Menu(menubar, tearoff=0, bg='#192734', fg='#E7E9EA',
-                            activebackground='#1DA1F2', activeforeground='#FFFFFF')
-        edit_menu.add_command(label="Select All", command=self._select_all,
-                              accelerator="Ctrl+A")
-        edit_menu.add_command(label="Deselect All", command=self._deselect_all)
-        edit_menu.add_separator()
-        edit_menu.add_command(label="Remove Selected", command=self._remove_selected,
-                              accelerator="Del")
-        menubar.add_cascade(label="Edit", menu=edit_menu)
+        edit_menu = mb.addMenu("&Edit")
+        a = edit_menu.addAction("Select All")
+        a.setShortcut(QKeySequence("Ctrl+A"))
+        a.triggered.connect(self._select_all)
+        edit_menu.addAction("Deselect All", self._deselect_all)
+        edit_menu.addSeparator()
+        a = edit_menu.addAction("Remove Selected")
+        a.setShortcut(QKeySequence.StandardKey.Delete)
+        a.triggered.connect(self._remove_selected)
 
-        convert_menu = tk.Menu(menubar, tearoff=0, bg='#313244', fg='#cdd6f4',
-                               activebackground='#89b4fa', activeforeground='#1e1e2e')
+        convert_menu = mb.addMenu("&Convert")
         for fmt in FORMATS:
-            convert_menu.add_command(label=f"Convert to {fmt}",
-                                     command=lambda f=fmt: self._start_convert(f))
-        menubar.add_cascade(label="Convert", menu=convert_menu)
+            convert_menu.addAction(f"Convert to {fmt}",
+                                   lambda f=fmt: self._start_convert(f))
+        convert_menu.addSeparator()
+        self._cancel_action = convert_menu.addAction("Cancel", self._cancel_convert)
+        self._cancel_action.setShortcut(QKeySequence("Escape"))
+        self._cancel_action.setEnabled(False)
 
-        self.root.config(menu=menubar)
-
-        self.root.bind('<Control-o>', lambda e: self._load_file())
-        self.root.bind('<Control-O>', lambda e: self._load_folder())
-        self.root.bind('<Control-a>', lambda e: self._select_all())
-        self.root.bind('<Delete>', lambda e: self._remove_selected())
-
-    # ---- Main UI ----
+        settings_menu = mb.addMenu("&Settings")
+        settings_menu.addAction("Preferences...", self._open_settings)
 
     def _build_ui(self):
-        # Title
-        ttk.Label(self.root, text="Wii Disc Image Converter",
-                  style='Header.TLabel').pack(pady=(10, 4))
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
 
-        # Tree frame
-        tree_frame = ttk.Frame(self.root)
-        tree_frame.pack(fill='both', expand=True, padx=12, pady=(4, 4))
+        header = QLabel("Wii Disc Image Converter")
+        header.setObjectName("header")
+        layout.addWidget(header)
 
-        cols = ('format', 'title', 'region', 'size', 'status')
-        self.tree = ttk.Treeview(tree_frame, columns=cols, show='tree headings',
-                                 selectmode='extended')
-        self.tree.heading('#0', text='File', anchor='w')
-        self.tree.heading('format', text='Format', anchor='w')
-        self.tree.heading('title', text='Game Title', anchor='w')
-        self.tree.heading('region', text='Region', anchor='center')
-        self.tree.heading('size', text='Size', anchor='e')
-        self.tree.heading('status', text='Status', anchor='w')
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(COLUMNS)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
+        self.tree.setRootIsDecorated(True)
+        self.tree.setIndentation(20)
 
-        self.tree.column('#0', width=280, minwidth=150)
-        self.tree.column('format', width=55, minwidth=45)
-        self.tree.column('title', width=200, minwidth=100)
-        self.tree.column('region', width=55, minwidth=45, anchor='center')
-        self.tree.column('size', width=70, minwidth=50, anchor='e')
-        self.tree.column('status', width=130, minwidth=80)
+        hdr = self.tree.header()
+        hdr.setStretchLastSection(True)
+        hdr.resizeSection(COL_FILE, 220)
+        hdr.resizeSection(COL_FORMAT, 45)
+        hdr.resizeSection(COL_TITLE, 180)
+        hdr.resizeSection(COL_REGION, 50)
+        hdr.resizeSection(COL_SIZE, 65)
+        hdr.resizeSection(COL_STATUS, 100)
 
-        vsb = ttk.Scrollbar(tree_frame, orient='vertical', command=self.tree.yview)
-        self.tree.configure(yscrollcommand=vsb.set)
-        self.tree.pack(side='left', fill='both', expand=True)
-        vsb.pack(side='right', fill='y')
+        self.tree.itemChanged.connect(self._on_item_changed)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._on_right_click)
 
-        self.tree.bind('<Button-1>', self._on_tree_click)
-        self.tree.bind('<Button-3>', self._on_right_click)
+        layout.addWidget(self.tree, stretch=1)
 
-        self.tree.tag_configure('checked', foreground='#00BA7C')
-        self.tree.tag_configure('unchecked', foreground='#E7E9EA')
-        self.tree.tag_configure('unsupported', foreground='#536471')
-        self.tree.tag_configure('dual_layer', foreground='#FFAD1F')
-        self.tree.tag_configure('folder', foreground='#1DA1F2')
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        layout.addWidget(self.progress)
 
-        # Bottom panel
-        bot = ttk.Frame(self.root)
-        bot.pack(fill='x', padx=12, pady=(0, 4))
+        self.status = QLabel("Ready — load files via File menu")
+        self.status.setObjectName("status")
+        layout.addWidget(self.status)
 
-        # Output options
-        opts_frame = ttk.LabelFrame(bot, text=" Output ")
-        opts_frame.pack(fill='x', pady=(0, 4))
+    # ---- Right-click ----
 
-        row1 = ttk.Frame(opts_frame)
-        row1.pack(fill='x', padx=8, pady=2)
-        ttk.Label(row1, text="Folder:").pack(side='left')
-        self.folder_tmpl_var = tk.StringVar(
-            value='{GAMENAME} ({REGION}) [{TITLEID}]')
-        self.folder_tmpl_entry = ttk.Entry(row1, textvariable=self.folder_tmpl_var,
-                                           width=40)
-        self.folder_tmpl_entry.pack(side='left', padx=(4, 8))
-        ttk.Label(row1, text="File:").pack(side='left')
-        self.file_tmpl_var = tk.StringVar(value='{TITLEID}.{FORMAT}')
-        self.file_tmpl_entry = ttk.Entry(row1, textvariable=self.file_tmpl_var,
-                                         width=24)
-        self.file_tmpl_entry.pack(side='left', padx=(4, 0))
+    def _on_right_click(self, pos):
+        item = self.tree.itemAt(pos)
 
-        self.folder_tmpl_var.trace_add('write', lambda *a: self._update_preview())
-        self.file_tmpl_var.trace_add('write', lambda *a: self._update_preview())
+        # Ensure the item under cursor is part of the selection (like Windows Explorer)
+        if item:
+            if item not in self.tree.selectedItems():
+                self.tree.clearSelection()
+                item.setSelected(True)
 
-        row2 = ttk.Frame(opts_frame)
-        row2.pack(fill='x', padx=8, pady=(0, 2))
-        ttk.Label(row2, text="Preview:").pack(side='left')
-        self.preview_var = tk.StringVar(value='')
-        ttk.Label(row2, textvariable=self.preview_var,
-                  style='Preview.TLabel').pack(side='left', padx=4)
+        highlighted = self.tree.selectedItems()
+        highlighted_entries = []
+        for hi in highlighted:
+            hiid = id(hi)
+            if hiid in self.entries and self.entries[hiid].supported:
+                highlighted_entries.append((hiid, self.entries[hiid]))
+            elif hiid in self.folders:
+                for child in self._get_folder_children(hi):
+                    ciid = id(child)
+                    if ciid in self.entries and self.entries[ciid].supported:
+                        highlighted_entries.append((ciid, self.entries[ciid]))
 
-        row3 = ttk.Frame(opts_frame)
-        row3.pack(fill='x', padx=8, pady=(0, 4))
-        self.junk_var = tk.BooleanVar(value=False)
-        self.junk_check = ttk.Checkbutton(row3,
-                                          text="Regenerate junk data (for ISO output)",
-                                          variable=self.junk_var)
-        self.junk_check.pack(side='left')
+        menu = QMenu(self)
 
-        ttk.Label(row3, text="Compression:").pack(side='left', padx=(16, 0))
-        self.comp_var = tk.StringVar(value='zstd')
-        self.comp_combo = ttk.Combobox(row3, textvariable=self.comp_var,
-                                       values=list(COMP_OPTIONS.keys()),
-                                       state='readonly', width=7)
-        self.comp_combo.pack(side='left', padx=4)
-        ttk.Label(row3, text="Lvl:").pack(side='left')
-        self.level_var = tk.IntVar(value=5)
-        self.level_spin = ttk.Spinbox(row3, from_=1, to=22,
-                                      textvariable=self.level_var, width=3)
-        self.level_spin.pack(side='left', padx=4)
+        menu.addAction("Load File...", self._load_file)
+        menu.addAction("Load Folder...", self._load_folder)
+        menu.addSeparator()
 
-        # Progress
-        self.progress_var = tk.DoubleVar(value=0.0)
-        self.progress_bar = ttk.Progressbar(
-            bot, variable=self.progress_var, maximum=100,
-            style='green.Horizontal.TProgressbar')
-        self.progress_bar.pack(fill='x', pady=(4, 2))
+        menu.addAction("Select All", self._select_all)
+        menu.addAction("Deselect All", self._deselect_all)
 
-        self.status_var = tk.StringVar(value="Ready — load files via File menu")
-        ttk.Label(bot, textvariable=self.status_var,
-                  style='Status.TLabel').pack(anchor='w')
+        iid = id(item) if item else None
+        entry = self.entries.get(iid)
 
-    # ---- Right-click context menu ----
-
-    def _menu_kwargs(self):
-        return dict(tearoff=0, bg='#192734', fg='#E7E9EA',
-                    activebackground='#1DA1F2', activeforeground='#FFFFFF')
-
-    def _on_right_click(self, event):
-        iid = self.tree.identify_row(event.y)
-
-        # Select the row under cursor if not already selected
-        if iid and iid not in self.tree.selection():
-            self.tree.selection_set(iid)
-
-        menu = tk.Menu(self.root, **self._menu_kwargs())
-
-        has_items = bool(self.entries)
-        has_selection = bool(self.tree.selection()) or bool(self.checked)
-        on_entry = iid in self.entries if iid else False
-        on_folder = iid in self.folders if iid else False
-        entry = self.entries.get(iid) if on_entry else None
-
-        # -- File section --
-        menu.add_command(label="Load File...", command=self._load_file)
-        menu.add_command(label="Load Folder...", command=self._load_folder)
-        menu.add_separator()
-
-        # -- Selection section --
-        menu.add_command(label="Select All", command=self._select_all,
-                         state='normal' if has_items else 'disabled')
-        menu.add_command(label="Deselect All", command=self._deselect_all,
-                         state='normal' if self.checked else 'disabled')
-
-        if on_entry and entry:
+        if entry:
             if iid in self.checked:
-                menu.add_command(label=f"Deselect \"{entry.game_name}\"",
-                                 command=lambda: self._toggle_item(iid) or
-                                         self._update_folder_checks() or
-                                         self._update_preview())
+                menu.addAction(f'Deselect "{entry.game_name}"',
+                               lambda: self._toggle_item(item))
             elif entry.supported and not entry.multi_disc:
-                menu.add_command(label=f"Select \"{entry.game_name}\"",
-                                 command=lambda: self._toggle_item(iid) or
-                                         self._update_folder_checks() or
-                                         self._update_preview())
-        elif on_folder:
-            folder_name = os.path.basename(self.folders[iid])
-            menu.add_command(label=f"Toggle \"{folder_name}\"",
-                             command=lambda: self._toggle_folder(iid) or
-                                     self._update_folder_checks() or
-                                     self._update_preview())
+                menu.addAction(f'Select "{entry.game_name}"',
+                               lambda: self._toggle_item(item))
 
-        menu.add_separator()
+        menu.addSeparator()
 
-        # -- Convert section --
-        convert_sub = tk.Menu(menu, **self._menu_kwargs())
-        n_selected = len(self._get_selected_entries())
+        convert_sub = menu.addMenu("Convert")
+        n_ctx = len(highlighted_entries)
         for fmt in FORMATS:
             label = f"to {fmt}"
-            if n_selected > 0:
-                label += f"  ({n_selected} file{'s' if n_selected > 1 else ''})"
-            convert_sub.add_command(
-                label=label,
-                command=lambda f=fmt: self._start_convert(f),
-                state='normal' if n_selected > 0 else 'disabled')
-        menu.add_cascade(label="Convert", menu=convert_sub,
-                         state='normal' if n_selected > 0 else 'disabled')
+            if n_ctx:
+                label += f"  ({n_ctx})"
+            a = convert_sub.addAction(
+                label,
+                lambda f=fmt, hl=highlighted_entries: self._start_convert(f, hl))
+            a.setEnabled(n_ctx > 0)
 
-        menu.add_separator()
+        menu.addSeparator()
 
-        # -- Remove section --
-        if on_entry and entry:
-            menu.add_command(label=f"Remove \"{entry.game_name}\"",
-                             command=self._remove_selected)
-        elif on_folder:
-            folder_name = os.path.basename(self.folders[iid])
-            menu.add_command(label=f"Remove \"{folder_name}\" and contents",
-                             command=self._remove_selected)
+        if len(highlighted) == 1 and entry:
+            menu.addAction(f'Remove "{entry.game_name}"',
+                           self._remove_selected)
+        elif len(highlighted) == 1 and iid in self.folders:
+            fname = self.folders[iid]
+            menu.addAction(f'Remove "{os.path.basename(fname)}" and contents',
+                           self._remove_selected)
+        elif highlighted:
+            menu.addAction(f"Remove {len(highlighted)} items",
+                           self._remove_selected)
         else:
-            menu.add_command(label="Remove Selected",
-                             command=self._remove_selected,
-                             state='normal' if has_selection else 'disabled')
+            a = menu.addAction("Remove Selected", self._remove_selected)
+            a.setEnabled(False)
 
-        # -- Info section (context-aware) --
-        if on_entry and entry:
-            menu.add_separator()
-            info_sub = tk.Menu(menu, **self._menu_kwargs())
-            info_sub.add_command(label=f"ID: {entry.disc_id}", state='disabled')
-            info_sub.add_command(label=f"Title: {entry.game_name}", state='disabled')
-            info_sub.add_command(label=f"Region: {entry.region}", state='disabled')
-            info_sub.add_command(label=f"Format: {entry.format}", state='disabled')
-            info_sub.add_command(label=f"Size: {entry.size_str}", state='disabled')
+        if entry:
+            menu.addSeparator()
+            info_sub = menu.addMenu("Info")
+            for label in [f"ID: {entry.disc_id}", f"Title: {entry.game_name}",
+                          f"Region: {entry.region}", f"Format: {entry.format}",
+                          f"Size: {entry.size_str}"]:
+                a = info_sub.addAction(label)
+                a.setEnabled(False)
             if entry.dual_layer:
-                info_sub.add_command(label="Dual Layer", state='disabled')
+                a = info_sub.addAction("Dual Layer")
+                a.setEnabled(False)
             if entry.multi_disc:
-                info_sub.add_command(label="Multi-Disc (unsupported)",
-                                     state='disabled')
-            menu.add_cascade(label="Info", menu=info_sub)
+                a = info_sub.addAction("Multi-Disc (unsupported)")
+                a.setEnabled(False)
 
-        menu.tk_popup(event.x_root, event.y_root)
+        menu.addSeparator()
+        menu.addAction("Settings...", self._open_settings)
+
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    # ---- Settings ----
+
+    def _open_settings(self):
+        dlg = SettingsDialog(self, self.settings)
+        if dlg.exec():
+            self.settings = dlg.get_settings()
+            self._save_settings()
 
     # ---- Loading ----
 
     def _load_file(self):
-        paths = filedialog.askopenfilenames(
-            title="Select disc images",
-            filetypes=[("Wii images", "*.iso;*.wbfs;*.rvz"),
-                       ("All files", "*.*")],
-            initialdir=self._last_load_dir or None)
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Select disc images",
+            self._last_load_dir,
+            "Wii images (*.iso *.wbfs *.rvz);;All files (*)")
         if paths:
             self._last_load_dir = os.path.dirname(paths[0])
             for p in paths:
-                self._add_entry(p, parent='')
+                self._add_entry(p, parent=None)
 
     def _load_folder(self):
-        folder = filedialog.askdirectory(
-            title="Select folder to scan",
-            initialdir=self._last_load_dir or None)
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select folder to scan", self._last_load_dir)
         if folder:
             self._last_load_dir = folder
             self._scan_folder(folder)
 
     def _scan_folder(self, folder):
+        max_depth = self.settings.get('scan_depth', 0)
         found = []
+        base_depth = folder.rstrip(os.sep).count(os.sep)
+
         for root, dirs, files in os.walk(folder):
+            current_depth = root.rstrip(os.sep).count(os.sep) - base_depth
+            if current_depth > max_depth:
+                dirs.clear()
+                continue
             for f in files:
                 if os.path.splitext(f)[1].lower() in SUPPORTED_EXTS:
                     found.append(os.path.join(root, f))
 
         if not found:
-            messagebox.showinfo("No files", "No ISO, WBFS, or RVZ files found.")
+            QMessageBox.information(self, "No files",
+                                    "No ISO, WBFS, or RVZ files found.")
             return
 
+        # Build tree mirroring subdirectory structure
         folder_name = os.path.basename(folder)
-        folder_id = self.tree.insert('', 'end', text=f'☐ {folder_name}',
-                                      values=('', '', '', '', f'{len(found)} files'),
-                                      tags=('folder', 'unchecked'))
-        self.folders[folder_id] = folder
+        root_item = QTreeWidgetItem(self.tree)
+        root_item.setText(COL_FILE, folder_name)
+        root_item.setText(COL_STATUS, f'{len(found)} files')
+        root_item.setCheckState(COL_FILE, Qt.CheckState.Unchecked)
+        root_item.setForeground(COL_FILE, QColor('#1DA1F2'))
+        root_item.setExpanded(True)
+        self.folders[id(root_item)] = folder
 
-        self.status_var.set(f"Scanning {len(found)} files...")
-        self.root.update()
+        # Map relative subdirs to tree items
+        subdir_items = {'': root_item}
+
+        self.status.setText(f"Scanning {len(found)} files...")
+        QApplication.processEvents()
+        self.tree.blockSignals(True)
 
         for p in sorted(found):
-            self._add_entry(p, parent=folder_id)
+            rel = os.path.relpath(os.path.dirname(p), folder)
+            if rel == '.':
+                rel = ''
 
-        self.status_var.set(f"Loaded {len(found)} files from {folder_name}")
+            parent_item = subdir_items.get(rel)
+            if parent_item is None:
+                # Create intermediate folder nodes
+                parts = rel.split(os.sep)
+                built = ''
+                for part in parts:
+                    built = os.path.join(built, part) if built else part
+                    if built not in subdir_items:
+                        par = subdir_items.get(
+                            os.path.dirname(built) if os.sep in built else '', root_item)
+                        sub_item = QTreeWidgetItem(par)
+                        sub_item.setText(COL_FILE, part)
+                        sub_item.setCheckState(COL_FILE, Qt.CheckState.Unchecked)
+                        sub_item.setForeground(COL_FILE, QColor('#1DA1F2'))
+                        sub_item.setExpanded(True)
+                        self.folders[id(sub_item)] = os.path.join(folder, built)
+                        subdir_items[built] = sub_item
+                parent_item = subdir_items[rel]
 
-    def _add_entry(self, path, parent=''):
+            self._add_entry(p, parent=parent_item)
+
+        self._update_folder_checks()
+        self.tree.blockSignals(False)
+        self.status.setText(f"Loaded {len(found)} files from {folder_name}")
+
+    def _add_entry(self, path, parent=None):
         for iid, entry in self.entries.items():
             if entry.path == path:
                 return
 
         entry = DiscEntry(path)
+        parent_widget = parent if parent else self.tree
 
-        if not entry.supported:
-            tag = 'unsupported'
-        elif entry.dual_layer:
-            tag = 'dual_layer'
-        else:
-            tag = 'unchecked'
+        item = QTreeWidgetItem(parent_widget) if parent else QTreeWidgetItem(self.tree)
+        if parent and not isinstance(parent_widget, QTreeWidget):
+            pass  # already added as child
 
-        display_name = entry.filename
-        status = entry.status_str
-        if entry.multi_disc:
-            status += ' ⚠'
-        if entry.error:
-            status = f'ERR: {entry.error[:30]}'
-
-        iid = self.tree.insert(parent, 'end',
-                                text=f'☐ {display_name}',
-                                values=(entry.format,
-                                        entry.game_name,
-                                        entry.region,
-                                        entry.size_str,
-                                        status),
-                                tags=(tag,))
+        iid = id(item)
         self.entries[iid] = entry
 
-        if entry.supported and not entry.multi_disc:
-            self.checked.add(iid)
-            self.tree.item(iid, text=f'☑ {display_name}', tags=('checked',))
-            if entry.dual_layer:
-                self.tree.item(iid, tags=('checked', 'dual_layer'))
+        item.setText(COL_FILE, entry.filename)
+        item.setText(COL_FORMAT, entry.format)
+        item.setText(COL_TITLE, entry.game_name)
+        item.setText(COL_REGION, entry.region)
+        item.setText(COL_TITLEID, entry.disc_id)
+        item.setText(COL_SIZE, entry.size_str)
+        item.setText(COL_STATUS, entry.status_str)
 
-        self._update_folder_checks()
-        self._update_preview()
+        if not entry.supported or entry.multi_disc:
+            item.setCheckState(COL_FILE, Qt.CheckState.Unchecked)
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+            for col in range(len(COLUMNS)):
+                item.setForeground(col, QColor('#536471'))
+        else:
+            item.setCheckState(COL_FILE, Qt.CheckState.Unchecked)
+            if entry.dual_layer:
+                for col in range(len(COLUMNS)):
+                    item.setForeground(col, QColor('#FFAD1F'))
 
     # ---- Check/uncheck ----
 
-    def _on_tree_click(self, event):
-        region = self.tree.identify_region(event.x, event.y)
-        if region != 'tree':
+    def _on_item_changed(self, item, column):
+        if column != COL_FILE:
+            return
+        iid = id(item)
+        if iid not in self.entries:
+            # Folder checkbox clicked — toggle children
+            if iid in self.folders:
+                state = item.checkState(COL_FILE)
+                if state == Qt.CheckState.PartiallyChecked:
+                    return
+                self.tree.blockSignals(True)
+                children = self._get_folder_children(item)
+                for c in children:
+                    ciid = id(c)
+                    if ciid in self.entries and self.entries[ciid].supported:
+                        c.setCheckState(COL_FILE, state)
+                        if state == Qt.CheckState.Checked:
+                            self.checked.add(ciid)
+                        else:
+                            self.checked.discard(ciid)
+                self.tree.blockSignals(False)
             return
 
-        iid = self.tree.identify_row(event.y)
-        if not iid:
-            return
-
-        if iid in self.folders:
-            self._toggle_folder(iid)
-        elif iid in self.entries:
-            entry = self.entries[iid]
-            if not entry.supported or entry.multi_disc:
-                return
-            self._toggle_item(iid)
-
-        self._update_folder_checks()
-        self._update_preview()
-
-    def _toggle_item(self, iid):
         entry = self.entries[iid]
+        if not entry.supported or entry.multi_disc:
+            return
+
+        state = item.checkState(COL_FILE)
+        if state == Qt.CheckState.Checked:
+            self.checked.add(iid)
+        else:
+            self.checked.discard(iid)
+
+        self.tree.blockSignals(True)
+        self._update_folder_checks()
+        self.tree.blockSignals(False)
+
+    def _toggle_item(self, item):
+        iid = id(item)
+        entry = self.entries.get(iid)
+        if not entry:
+            return
+
+        self.tree.blockSignals(True)
         if iid in self.checked:
             self.checked.discard(iid)
-            tag = 'dual_layer' if entry.dual_layer else 'unchecked'
-            self.tree.item(iid, text=f'☐ {entry.filename}', tags=(tag,))
+            item.setCheckState(COL_FILE, Qt.CheckState.Unchecked)
         else:
             self.checked.add(iid)
-            tags = ['checked']
-            if entry.dual_layer:
-                tags.append('dual_layer')
-            self.tree.item(iid, text=f'☑ {entry.filename}', tags=tuple(tags))
+            item.setCheckState(COL_FILE, Qt.CheckState.Checked)
+        self._update_folder_checks()
+        self.tree.blockSignals(False)
 
-    def _toggle_folder(self, folder_id):
-        children = self.tree.get_children(folder_id)
-        selectable = [c for c in children
-                      if c in self.entries and self.entries[c].supported
-                      and not self.entries[c].multi_disc]
-        all_checked = all(c in self.checked for c in selectable)
+    def _toggle_folder(self, folder_item):
+        children = self._get_folder_children(folder_item)
+        selectable = [(c, self.entries[id(c)]) for c in children
+                      if id(c) in self.entries and self.entries[id(c)].supported
+                      and not self.entries[id(c)].multi_disc]
+        all_checked = all(id(c) in self.checked for c, _ in selectable)
 
-        if all_checked:
-            for c in selectable:
-                self.checked.discard(c)
-                e = self.entries[c]
-                tag = 'dual_layer' if e.dual_layer else 'unchecked'
-                self.tree.item(c, text=f'☐ {e.filename}', tags=(tag,))
-        else:
-            for c in selectable:
-                self.checked.add(c)
-                e = self.entries[c]
-                tags = ['checked']
-                if e.dual_layer:
-                    tags.append('dual_layer')
-                self.tree.item(c, text=f'☑ {e.filename}', tags=tuple(tags))
+        self.tree.blockSignals(True)
+        for c, e in selectable:
+            ciid = id(c)
+            if all_checked:
+                self.checked.discard(ciid)
+                c.setCheckState(COL_FILE, Qt.CheckState.Unchecked)
+            else:
+                self.checked.add(ciid)
+                c.setCheckState(COL_FILE, Qt.CheckState.Checked)
+        self._update_folder_checks()
+        self.tree.blockSignals(False)
+
+    def _get_folder_children(self, item):
+        children = []
+        for i in range(item.childCount()):
+            child = item.child(i)
+            if id(child) in self.entries:
+                children.append(child)
+            if id(child) in self.folders:
+                children.extend(self._get_folder_children(child))
+        return children
 
     def _update_folder_checks(self):
-        for fid in self.folders:
-            children = self.tree.get_children(fid)
+        for fid, fpath in list(self.folders.items()):
+            item = self._find_item_by_id(fid)
+            if not item:
+                continue
+            children = self._get_folder_children(item)
             selectable = [c for c in children
-                          if c in self.entries and self.entries[c].supported]
+                          if id(c) in self.entries and self.entries[id(c)].supported]
             if not selectable:
                 continue
-            n_checked = sum(1 for c in selectable if c in self.checked)
-            folder_name = os.path.basename(self.folders[fid])
-            if n_checked == 0:
-                sym = '☐'
-            elif n_checked == len(selectable):
-                sym = '☑'
+            n = sum(1 for c in selectable if id(c) in self.checked)
+            if n == 0:
+                item.setCheckState(COL_FILE, Qt.CheckState.Unchecked)
+            elif n == len(selectable):
+                item.setCheckState(COL_FILE, Qt.CheckState.Checked)
             else:
-                sym = '▣'
-            self.tree.item(fid, text=f'{sym} {folder_name}')
+                item.setCheckState(COL_FILE, Qt.CheckState.PartiallyChecked)
+
+    def _find_item_by_id(self, target_id):
+        def search(parent):
+            for i in range(parent.childCount() if hasattr(parent, 'childCount')
+                           else self.tree.topLevelItemCount()):
+                item = (parent.child(i) if hasattr(parent, 'child')
+                        else self.tree.topLevelItem(i))
+                if id(item) == target_id:
+                    return item
+                found = search(item)
+                if found:
+                    return found
+            return None
+        return search(self.tree)
 
     # ---- Select/deselect/remove ----
 
@@ -565,71 +815,48 @@ class WiiToolsGUI:
         for iid, entry in self.entries.items():
             if entry.supported and not entry.multi_disc:
                 self.checked.add(iid)
-                tags = ['checked']
-                if entry.dual_layer:
-                    tags.append('dual_layer')
-                self.tree.item(iid, text=f'☑ {entry.filename}',
-                               tags=tuple(tags))
+                item = self._find_item_by_id(iid)
+                if item:
+                    item.setCheckState(COL_FILE, Qt.CheckState.Checked)
         self._update_folder_checks()
-        self._update_preview()
 
     def _deselect_all(self):
         for iid in list(self.checked):
-            if iid in self.entries:
-                e = self.entries[iid]
-                tag = 'dual_layer' if e.dual_layer else 'unchecked'
-                self.tree.item(iid, text=f'☐ {e.filename}', tags=(tag,))
+            item = self._find_item_by_id(iid)
+            if item:
+                item.setCheckState(COL_FILE, Qt.CheckState.Unchecked)
         self.checked.clear()
         self._update_folder_checks()
-        self._update_preview()
 
     def _remove_selected(self):
-        sel = list(self.tree.selection())
-        if not sel:
-            sel = [iid for iid in self.checked]
+        selected_items = self.tree.selectedItems()
+        if not selected_items:
+            selected_items = [self._find_item_by_id(iid) for iid in self.checked]
+            selected_items = [i for i in selected_items if i]
 
-        to_delete = set()
-        for iid in sel:
-            if iid in self.folders:
-                for child in self.tree.get_children(iid):
-                    to_delete.add(child)
-                    self.entries.pop(child, None)
-                    self.checked.discard(child)
-                to_delete.add(iid)
-                self.folders.pop(iid, None)
-            elif iid in self.entries:
-                to_delete.add(iid)
-                self.entries.pop(iid, None)
-                self.checked.discard(iid)
+        for item in selected_items:
+            iid = id(item)
+            # Remove children first
+            for i in range(item.childCount() - 1, -1, -1):
+                child = item.child(i)
+                ciid = id(child)
+                self.entries.pop(ciid, None)
+                self.checked.discard(ciid)
+                self.folders.pop(ciid, None)
 
-        for iid in to_delete:
-            if self.tree.exists(iid):
-                self.tree.delete(iid)
+            self.entries.pop(iid, None)
+            self.checked.discard(iid)
+            self.folders.pop(iid, None)
 
-        self._update_preview()
+            parent = item.parent()
+            if parent:
+                parent.removeChild(item)
+            else:
+                idx = self.tree.indexOfTopLevelItem(item)
+                if idx >= 0:
+                    self.tree.takeTopLevelItem(idx)
 
     # ---- Output preview ----
-
-    def _update_preview(self, target_fmt=None):
-        first = self._first_checked_entry()
-        if not first:
-            self.preview_var.set('')
-            return
-
-        fmt = target_fmt or 'wbfs'
-        folder = format_template(self.folder_tmpl_var.get(),
-                                 first.disc_id, first.game_name,
-                                 first.region, fmt)
-        fname = format_template(self.file_tmpl_var.get(),
-                                first.disc_id, first.game_name,
-                                first.region, fmt)
-        self.preview_var.set(f'{folder}/{fname}')
-
-    def _first_checked_entry(self):
-        for iid in self.checked:
-            if iid in self.entries:
-                return self.entries[iid]
-        return None
 
     # ---- Conversion ----
 
@@ -637,42 +864,50 @@ class WiiToolsGUI:
         return [(iid, self.entries[iid]) for iid in self.checked
                 if iid in self.entries and self.entries[iid].supported]
 
-    def _start_convert(self, target_fmt):
-        selected = self._get_selected_entries()
+    def _start_convert(self, target_fmt, explicit_entries=None):
+        selected = explicit_entries if explicit_entries else self._get_selected_entries()
         if not selected:
-            messagebox.showinfo("Nothing selected",
-                                "No files selected for conversion.")
+            QMessageBox.information(self, "Nothing selected",
+                                     "No files selected for conversion.")
             return
 
         if self._thread and self._thread.is_alive():
-            messagebox.showinfo("Busy", "A conversion is already running.")
+            QMessageBox.information(self, "Busy",
+                                     "A conversion is already running.")
             return
 
-        # Determine output directory
         if self._last_output_dir and os.path.isdir(self._last_output_dir):
             default_dir = self._last_output_dir
         elif self._last_load_dir:
-            default_dir = os.path.join(self._last_load_dir, 'output')
+            default_dir = self._last_load_dir
         else:
-            default_dir = os.path.join(os.getcwd(), 'output')
+            default_dir = os.getcwd()
 
-        out_dir = filedialog.askdirectory(
-            title="Select output directory",
-            initialdir=default_dir)
+        out_dir = QFileDialog.getExistingDirectory(
+            self, "Select output directory", default_dir)
         if not out_dir:
             return
         self._last_output_dir = out_dir
 
-        # Build output paths and check collisions
-        jobs = []
-        collisions = []
+        # Show convert dialog with editable settings
+        first = selected[0][1]
+        dlg = ConvertDialog(self, target_fmt, len(selected), first,
+                            self.settings, out_dir)
+        if not dlg.exec():
+            return
+
+        result = dlg.get_result()
+        target_fmt = result['target_fmt']
         fmt_lower = target_fmt.lower()
 
-        for iid, entry in selected:
-            folder_name = format_template(self.folder_tmpl_var.get(),
+        jobs = []
+        collisions = []
+
+        for _, entry in selected:
+            folder_name = format_template(result['folder_template'],
                                           entry.disc_id, entry.game_name,
                                           entry.region, fmt_lower)
-            file_name = format_template(self.file_tmpl_var.get(),
+            file_name = format_template(result['file_template'],
                                         entry.disc_id, entry.game_name,
                                         entry.region, fmt_lower)
             out_folder = os.path.join(out_dir, folder_name)
@@ -680,7 +915,6 @@ class WiiToolsGUI:
 
             if os.path.exists(out_path):
                 collisions.append(out_path)
-
             jobs.append((entry, out_folder, out_path))
 
         if collisions:
@@ -689,70 +923,89 @@ class WiiToolsGUI:
             if n <= 5:
                 msg += ":\n\n" + "\n".join(os.path.basename(c) for c in collisions)
             msg += "\n\nOverwrite?"
-            if not messagebox.askyesno("Files exist", msg):
+            if QMessageBox.question(self, "Files exist", msg) != \
+                    QMessageBox.StandardButton.Yes:
                 return
 
-        # Build options
         opts = ConversionOptions()
-        opts.comp_type = COMP_OPTIONS.get(self.comp_var.get(), COMP_ZSTD)
-        opts.comp_level = self.level_var.get()
-        opts.regen_junk = self.junk_var.get()
+        opts.comp_type = COMP_OPTIONS.get(result['compression'], COMP_ZSTD)
+        opts.comp_level = result['comp_level']
+        opts.regen_junk = result['regen_junk']
 
         self._cancel_flag = False
-        self.progress_var.set(0)
-        self._set_converting(True)
+        self._current_out_path = ''
+        self.progress.setValue(0)
+        self._cancel_action.setEnabled(True)
 
         self._thread = threading.Thread(
-            target=self._run_batch, args=(jobs, target_fmt, opts),
-            daemon=True)
+            target=self._run_batch, args=(jobs, target_fmt, opts), daemon=True)
         self._thread.start()
 
     def _run_batch(self, jobs, target_fmt, opts):
         total_jobs = len(jobs)
+        completed = 0
         t0 = time.time()
 
         for ji, (entry, out_folder, out_path) in enumerate(jobs):
             if self._cancel_flag:
-                self.root.after(0, self._done, "Cancelled", True)
-                return
+                break
 
-            self.root.after(0, self._update_status,
-                            f"[{ji+1}/{total_jobs}] {entry.game_name}...")
+            self._signals.progress.emit(
+                ji / total_jobs * 100,
+                f"[{ji+1}/{total_jobs}] {entry.game_name}...")
 
             os.makedirs(out_folder, exist_ok=True)
+            self._current_out_path = out_path
 
             try:
                 src_fmt = entry.format
                 if src_fmt == target_fmt:
-                    # Same-to-same: rebuild/repair
                     self._rebuild(entry, out_path, target_fmt, opts)
                 else:
-                    for done, total, msg in convert(
-                            entry.path, out_path, target_fmt, opts,
-                            cancel=lambda: self._cancel_flag):
+                    def on_progress(done, total):
+                        if self._cancel_flag:
+                            return
                         pct = ((ji + done / max(total, 1)) / total_jobs) * 100
-                        self.root.after(0, self._update_progress, pct, msg)
+                        self._signals.progress.emit(pct, f"Sector {done}/{total}")
+
+                    convert_direct(entry.path, out_path, target_fmt, opts,
+                                   on_progress)
+
+                completed += 1
             except Exception as e:
-                self.root.after(0, self._update_status,
-                                f"Error on {entry.filename}: {e}")
-                time.sleep(2)
-                continue
+                # Clean up failed/partial output
+                if os.path.exists(out_path):
+                    try:
+                        os.remove(out_path)
+                    except OSError:
+                        pass
+                self._signals.progress.emit(
+                    (ji + 1) / total_jobs * 100,
+                    f"Error on {entry.filename}: {e}")
+                time.sleep(1)
 
-            pct = ((ji + 1) / total_jobs) * 100
-            self.root.after(0, self._update_progress, pct, "")
-
+        self._current_out_path = ''
         elapsed = time.time() - t0
-        self.root.after(0, self._done,
-                        f"Converted {total_jobs} file{'s' if total_jobs > 1 else ''} "
-                        f"in {elapsed:.1f}s", False)
+
+        if self._cancel_flag:
+            # Clean up the in-progress file
+            if os.path.exists(out_path):
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+            self._signals.finished.emit(
+                f"Cancelled — {completed}/{total_jobs} completed", True)
+        else:
+            self._signals.finished.emit(
+                f"Converted {completed} file{'s' if completed > 1 else ''} "
+                f"in {elapsed:.1f}s", False)
 
     def _rebuild(self, entry, out_path, fmt, opts):
         if fmt == 'WBFS':
-            # Read WBFS, rewrite clean
             from .native import get_native
             native = get_native()
-            native.convert_wbfs_to_iso(entry.path, out_path + '.tmp',
-                                       False, None)
+            native.convert_wbfs_to_iso(entry.path, out_path + '.tmp', False, None)
             native.convert_iso_to_wbfs(out_path + '.tmp', out_path,
                                        0, opts.sec_shift, None)
             os.remove(out_path + '.tmp')
@@ -760,32 +1013,30 @@ class WiiToolsGUI:
             import shutil
             shutil.copy2(entry.path, out_path)
         elif fmt == 'RVZ':
-            # Re-compress with potentially different settings
             for _ in convert(entry.path, out_path + '.tmp', 'ISO', opts):
                 pass
             for _ in convert(out_path + '.tmp', out_path, 'RVZ', opts):
                 pass
             os.remove(out_path + '.tmp')
 
-    def _update_progress(self, pct, msg):
-        self.progress_var.set(pct)
+    def _cancel_convert(self):
+        self._cancel_flag = True
+        self.status.setText("Cancelling...")
+
+    def _on_progress(self, pct, msg):
+        self.progress.setValue(int(pct))
         if msg:
-            self.status_var.set(msg)
+            self.status.setText(msg)
 
-    def _update_status(self, msg):
-        self.status_var.set(msg)
-
-    def _done(self, msg, is_error):
-        self.status_var.set(msg)
-        self._set_converting(False)
+    def _on_finished(self, msg, is_error):
+        self._cancel_action.setEnabled(False)
+        self.status.setText(msg)
         if is_error and "Cancelled" not in msg:
-            messagebox.showerror("Error", msg)
+            QMessageBox.critical(self, "Error", msg)
         elif not is_error:
-            self.progress_var.set(100)
-            messagebox.showinfo("Complete", msg)
-
-    def _set_converting(self, active):
-        pass
+            self.progress.setValue(100)
+            QMessageBox.information(self, "Complete", msg)
 
     def run(self):
-        self.root.mainloop()
+        self.show()
+        return QApplication.instance().exec()
