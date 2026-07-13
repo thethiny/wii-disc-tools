@@ -32,8 +32,24 @@ def detect_format(path):
     return None
 
 
-def get_disc_info(path):
-    fmt = detect_format(path)
+def detect_format_by_header(path):
+    try:
+        with open(path, 'rb') as f:
+            magic = f.read(4)
+    except (OSError, IOError):
+        return None
+    if magic == b'WBFS':
+        return 'WBFS'
+    if magic[:3] == b'RVZ':
+        return 'RVZ'
+    if len(magic) >= 4:
+        return 'ISO'
+    return None
+
+
+def get_disc_info(path, fmt=None):
+    if fmt is None:
+        fmt = detect_format_by_header(path) or detect_format(path)
     if fmt == 'WBFS':
         with WbfsReader(path) as r:
             info = {

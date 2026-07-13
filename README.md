@@ -37,9 +37,33 @@ A fast, C-backed Python GUI tool for converting between Wii disc image formats: 
 ```bash
 # Build the C library (wiitools.dll)
 python build.py
+```
 
-# Run the GUI
+## Usage
+
+### GUI
+
+```bash
 python main.py
+```
+
+### CLI
+
+```bash
+# Show disc image info
+python main.py info game.wbfs game.rvz
+
+# Convert between formats (auto-detects output format from extension)
+python main.py convert game.wbfs game.iso
+
+# Convert with explicit format
+python main.py convert game.rvz output.bin -f iso
+
+# RVZ output with custom compression level
+python main.py convert game.iso game.rvz -c 9
+
+# ISO output with junk data regeneration
+python main.py convert game.wbfs game.iso -j
 ```
 
 ## Project Structure
