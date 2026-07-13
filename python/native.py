@@ -1,4 +1,3 @@
-"""ctypes bindings to wiitools.dll"""
 import ctypes
 import os
 from ctypes import (c_char_p, c_uint8, c_uint16, c_uint32, c_uint64,

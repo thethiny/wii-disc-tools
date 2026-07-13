@@ -1,18 +1,3 @@
-"""Wii partition encryption/decryption handling.
-
-Wii disc partitions store data encrypted with AES-128-CBC.
-Each group of 64 sectors (0x200000 bytes) has:
-  - 64 sectors of 0x8000 bytes each
-  - Each sector: 0x400 bytes hash header + 0x7C00 bytes data
-  - Hash header contains H0 (SHA-1 per 0x400 data block),
-    H1 (SHA-1 per 8 H0 clusters), H2 (SHA-1 per 8 H1 clusters)
-  - Everything is encrypted with the partition's title key
-
-In WIA/RVZ format, partition data is stored:
-  - Decrypted
-  - Without hash headers (they're recomputed on conversion)
-  - In pure data form: 64 sectors * 0x7C00 bytes = 0x1F0000 bytes per group
-"""
 import struct
 import hashlib
 from Crypto.Cipher import AES
@@ -39,11 +24,6 @@ def _sha1(data):
 
 
 def build_hash_block(sector_data):
-    """Build the 0x400-byte hash block for one sector's 0x7C00 bytes of data.
-
-    Returns just the H0 hashes for this sector (the H1/H2 hashes need
-    cross-sector computation).
-    """
     h0_hashes = bytearray(0x26C)  # 31 * 20 bytes = 620, padded to 0x26C
     for i in range(31):
         start = i * 0x400
@@ -57,18 +37,6 @@ def build_hash_block(sector_data):
 
 def encrypt_partition_sectors(decrypted_data, title_key, n_sectors,
                              exceptions=None):
-    """Re-encrypt partition sectors.
-
-    Args:
-        decrypted_data: n_sectors * 0x7C00 bytes of pure decrypted data
-        title_key: 16-byte AES key
-        n_sectors: number of sectors
-        exceptions: list of (offset, hash_bytes) from RVZ hash exceptions.
-                    offset is relative to the concatenated hash blocks of all sectors.
-
-    Returns:
-        n_sectors * 0x8000 bytes of encrypted data ready for ISO
-    """
     expected = n_sectors * DATA_PER_SECTOR
     if len(decrypted_data) < expected:
         decrypted_data = decrypted_data + b'\x00' * (expected - len(decrypted_data))
@@ -147,15 +115,6 @@ def encrypt_partition_sectors(decrypted_data, title_key, n_sectors,
 
 
 def decrypt_partition_group(encrypted_data, title_key):
-    """Decrypt a group of partition data from ISO format.
-
-    Args:
-        encrypted_data: 0x200000 bytes (64 sectors * 0x8000)
-        title_key: 16-byte AES key
-
-    Returns:
-        0x1F0000 bytes of decrypted pure data
-    """
     output = bytearray(DATA_PER_GROUP)
 
     for s in range(SECTORS_PER_GROUP):
@@ -179,10 +138,6 @@ def decrypt_partition_group(encrypted_data, title_key):
 
 
 def parse_partition_info(disc_data_reader):
-    """Parse partition info from an ISO or WBFS reader.
-
-    Returns list of dicts with partition offset, title_key, data_offset, data_size.
-    """
     partitions = []
 
     # Read partition table header at 0x40000

@@ -1,5 +1,3 @@
-"""Disc metadata extraction from headers."""
-
 REGION_MAP = {
     'A': 'ANY', 'D': 'DEU', 'E': 'USA', 'F': 'FRA', 'H': 'NLD',
     'I': 'ITA', 'J': 'JPN', 'K': 'KOR', 'L': 'JPN', 'M': 'USA',

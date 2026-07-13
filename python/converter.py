@@ -1,7 +1,3 @@
-"""Conversion orchestrator for all 6 format paths.
-
-Each conversion method is a generator yielding (bytes_done, bytes_total, message).
-"""
 from .wbfs import WbfsReader, WbfsWriter, WII_DISC_SIZE
 from .iso import IsoReader, IsoWriter
 from .rvz import (RvzReader, RvzWriter, COMP_ZSTD, COMP_NAMES,
@@ -475,7 +471,6 @@ CONVERTERS = {
 
 
 def convert_direct(src_path, dst_path, dst_format, opts=None, progress_cb=None):
-    """Non-generator conversion — calls C directly. Use from background threads."""
     if opts is None:
         opts = ConversionOptions()
     src_format = detect_format(src_path)

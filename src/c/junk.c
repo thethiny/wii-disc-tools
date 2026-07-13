@@ -1,10 +1,4 @@
-/*
- * Wii disc junk data PRNG.
- *
- * Unused disc space is filled with deterministic pseudo-random data
- * generated per 0x8000-byte (32KB) block. The PRNG is seeded from the
- * disc ID and the block offset. Algorithm reverse-engineered by WIT/Wiimms.
- */
+/* Wii disc junk PRNG — algorithm by WIT/Wiimms */
 #include "wiitools.h"
 #include <string.h>
 

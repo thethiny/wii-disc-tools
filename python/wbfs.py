@@ -1,4 +1,3 @@
-"""WBFS format reader/writer using C backend."""
 import ctypes
 from ctypes import c_uint8
 from .native import get_native

@@ -1,8 +1,3 @@
-"""RVZ format reader/writer.
-
-Based on Dolphin's WIA/RVZ format. All multi-byte values are big-endian.
-Tables (raw data entries, group entries) are zstd-compressed in RVZ files.
-"""
 import struct
 import hashlib
 import bz2
@@ -103,17 +98,7 @@ def _decompress_table(f, offset, compressed_size):
 
 
 def _rvz_unpack(data, packed_size, chunk_size):
-    """Unpack RVZ partition data.
-
-    In RVZ, partition groups store only the 0x7C00 bytes of data per sector
-    (hash headers removed). The packed_size tells us how many bytes of the
-    decompressed data are actual packed content. The data is organized as
-    groups of 64 sectors, each with 0x7C00 bytes of data content.
-
-    For partition data, we just return the data as-is since we handle
-    re-encryption in the converter. The packed format simply means the
-    hash blocks (0x400 bytes per sector) have been stripped.
-    """
+    # TODO: implement LFG-based junk segment expansion
     return data
 
 
@@ -238,10 +223,6 @@ class RvzReader:
         return decompressed
 
     def iter_disc_data(self, progress_cb=None):
-        """Yield (disc_offset, data_or_none) for each group across all raw data entries.
-
-        data_or_none is None for empty groups (junk/unused regions).
-        """
         total_groups = self.header2.n_group_entries
         done = 0
 
@@ -273,16 +254,6 @@ class RvzReader:
 
 
 class RvzWriter:
-    """Writes an RVZ file.
-
-    Usage:
-        with RvzWriter(path, disc_header, disc_size) as w:
-            w.begin_raw_data(disc_offset, total_size)
-            w.write_group(data)  # or w.write_empty_group()
-            ...
-            w.end_raw_data()
-            w.finalize()
-    """
     def __init__(self, path, disc_header_0x80, disc_size,
                  comp_type=COMP_ZSTD, comp_level=5, chunk_size=131072):
         self.path = path

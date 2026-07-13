@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Wii Disc Image Converter - Entry point."""
 import sys
 import os
 import signal

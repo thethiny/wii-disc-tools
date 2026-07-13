@@ -1,4 +1,3 @@
-"""PyQt6 GUI for the Wii Disc Image Converter."""
 import os
 import time
 import threading

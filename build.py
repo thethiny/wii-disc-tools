@@ -1,4 +1,3 @@
-"""Build wiitools.dll using CMake + MSVC."""
 import subprocess
 import sys
 import os

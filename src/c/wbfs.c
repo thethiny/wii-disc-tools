@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Wii sector = 32KB. Max sectors per disc is a format constant. */
 #define WII_SEC_SZ_S        15
 #define WII_SEC_SZ           (1u << WII_SEC_SZ_S)
 #define MAX_WII_SEC_PER_DISC 143432u * 2  /* 286864 */
@@ -39,12 +38,10 @@ static void write_be64(uint8_t *p, uint64_t v) {
     write_be32(p + 4, (uint32_t)v);
 }
 
-/* Detect disc size from the disc header's magic word at offset 0x18 */
 static uint64_t detect_disc_size(const uint8_t *disc_header) {
     uint32_t magic = read_be32(disc_header + 0x18);
     if (magic == 0x5D1C9EA3)  /* Wii magic */
         return WII_DISC_SL;
-    /* Could add dual-layer detection here via partition table scanning */
     return WII_DISC_SL;
 }
 
@@ -55,32 +52,16 @@ static void fbt_rebuild(uint8_t *fbt, uint32_t fbt_bytes,
                         const uint16_t *wlba, uint32_t wlba_count) {
     uint32_t i;
 
-    /* Start with all blocks free (bit=1) */
     memset(fbt, 0xFF, fbt_bytes);
 
-    /* Block 0 is always used (management data) */
-    if (fbt_bytes > 0)
-        fbt[0] &= ~(1u << 7);  /* block 1 → bit 7 of byte 0 (1-based!) */
-
-    /* Actually, FBT is 1-based: byte 0 covers blocks 1-8 */
-    /* Clear bit = block used. Set bit = block free. */
-    /* Block B (1-based) → byte (B-1)/8, bit 7 - ((B-1)%8) */
-
-    /* Mark block 0 as used by clearing the right position */
-    /* Block 0 is implicitly used (it's the header block), but the FBT */
-    /* only tracks blocks 1..N-1. So we just need to mark wlba references. */
-
-    /* First, set all bits (all free) */
-    memset(fbt, 0xFF, fbt_bytes);
-
-    /* Mark any bits beyond n_wbfs_blocks as used (0) */
+    /* Clear bits beyond n_wbfs_blocks */
     for (i = n_wbfs_blocks; i < fbt_bytes * 8 + 1; i++) {
         uint32_t b = i - 1;  /* 0-based bit index for block i */
         if (b / 8 < fbt_bytes)
             fbt[b / 8] &= ~(1u << (7 - (b % 8)));
     }
 
-    /* Scan wlba and mark referenced blocks as used */
+    /* Mark wlba-referenced blocks as used */
     for (i = 0; i < wlba_count; i++) {
         uint16_t blk = wlba[i];
         if (blk > 0 && blk < n_wbfs_blocks) {

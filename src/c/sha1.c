@@ -1,4 +1,3 @@
-/* SHA-1 implementation based on RFC 3174 */
 #include "sha1.h"
 #include <string.h>
 

@@ -1,4 +1,3 @@
-"""ISO disc image reader/writer."""
 import os
 
 WII_DISC_SL = 4699979776
