@@ -3,6 +3,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Wii sector = 32KB. Max sectors per disc is a format constant. */
+#define WII_SEC_SZ_S        15
+#define WII_SEC_SZ           (1u << WII_SEC_SZ_S)
+#define MAX_WII_SEC_PER_DISC 143432u * 2  /* 286864 */
+
+static uint32_t calc_wbfs_sec_per_disc(uint8_t wbfs_sec_sz_s) {
+    return MAX_WII_SEC_PER_DISC >> (wbfs_sec_sz_s - WII_SEC_SZ_S);
+}
+
 static uint32_t read_be32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
            ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
@@ -129,11 +138,12 @@ struct WbfsHandle {
     uint32_t wbfs_sec_sz;
     uint8_t  wbfs_sec_sz_s;
     uint32_t n_wbfs_sec;       /* sectors needed for the disc */
-    uint32_t n_wbfs_sec_total; /* total sectors on the device/file */
+    uint32_t wlba_entries;     /* wlba table entry count (format constant) */
+    uint32_t n_wbfs_sec_total; /* total WBFS blocks on device/file */
     uint32_t n_used;
     uint64_t disc_size;
     uint8_t  disc_header[0x100];
-    uint8_t  raw_hdr[12];      /* original WBFS header bytes for inode validation */
+    uint8_t  raw_hdr[12];
     uint16_t *wlba;
     int      has_inode;
     WbfsInodeInfo inode;
@@ -186,21 +196,20 @@ WT_API int wbfs_open(const char *path, WbfsHandle **out) {
     }
 
     h->n_wbfs_sec = (uint32_t)(h->disc_size / h->wbfs_sec_sz);
+    h->wlba_entries = calc_wbfs_sec_per_disc(h->wbfs_sec_sz_s);
 
-    /* Read wlba table */
-    h->wlba = (uint16_t *)calloc(h->n_wbfs_sec, sizeof(uint16_t));
+    /* Read wlba table (sized by format constant, not disc size) */
+    h->wlba = (uint16_t *)calloc(h->wlba_entries, sizeof(uint16_t));
     if (!h->wlba) { free(h); fclose(fp); return -6; }
 
-    tbl = (uint8_t *)malloc(h->n_wbfs_sec * 2);
+    tbl = (uint8_t *)malloc(h->wlba_entries * 2);
     if (!tbl) { free(h->wlba); free(h); fclose(fp); return -7; }
 
     fseek(fp, (long)(h->hd_sec_sz + 0x100), SEEK_SET);
-    if (fread(tbl, 1, h->n_wbfs_sec * 2, fp) != h->n_wbfs_sec * 2) {
-        free(tbl); free(h->wlba); free(h); fclose(fp); return -8;
-    }
+    fread(tbl, 1, h->wlba_entries * 2, fp);
 
     h->n_used = 0;
-    for (i = 0; i < h->n_wbfs_sec; i++) {
+    for (i = 0; i < h->wlba_entries; i++) {
         h->wlba[i] = read_be16(tbl + i * 2);
         if (h->wlba[i] != 0) h->n_used++;
     }
@@ -296,6 +305,7 @@ struct WbfsWriteHandle {
     uint32_t wbfs_sec_sz;
     uint8_t  wbfs_sec_sz_s;
     uint32_t n_wbfs_sec;
+    uint32_t wlba_entries;
     uint32_t next_file_sec;
     uint8_t  disc_header[0x100];
     uint16_t *wlba;
@@ -309,8 +319,6 @@ WT_API int wbfs_write_start(const char *path, const uint8_t *disc_header,
                             uint64_t disc_size, uint8_t sec_shift,
                             WbfsWriteHandle **out) {
     WbfsWriteHandle *h;
-    uint8_t hdr[12];
-    uint32_t n_hd_sec;
 
     FILE *fp = fopen(path, "wb");
     if (!fp) return -1;
@@ -324,46 +332,20 @@ WT_API int wbfs_write_start(const char *path, const uint8_t *disc_header,
     h->hd_sec_sz = 512;
     h->disc_size = disc_size;
     h->n_wbfs_sec = (uint32_t)(disc_size / h->wbfs_sec_sz);
+    h->wlba_entries = calc_wbfs_sec_per_disc(sec_shift);
     h->next_file_sec = 1;
     memcpy(h->disc_header, disc_header, 0x100);
 
-    h->wlba = (uint16_t *)calloc(h->n_wbfs_sec, sizeof(uint16_t));
+    h->wlba = (uint16_t *)calloc(h->wlba_entries, sizeof(uint16_t));
     if (!h->wlba) { free(h); fclose(fp); return -3; }
 
-    /* Write placeholder header — will be rewritten in finish */
-    memset(hdr, 0, 12);
-    memcpy(hdr, "WBFS", 4);
-    n_hd_sec = 1;
-    write_be32(hdr + 4, n_hd_sec);
-    hdr[8] = 9;
-    hdr[9] = sec_shift;
-    fwrite(hdr, 1, 12, fp);
-
-    /* Pad header to hd_sec_sz */
+    /* Write block 0: header + disc table + disc info + FBT */
+    /* Everything in block 0 will be rewritten in finish */
     {
-        uint8_t zeros[512];
-        memset(zeros, 0, sizeof(zeros));
-        fwrite(zeros, 1, 512 - 12, fp);
-    }
-
-    /* Write disc header placeholder + empty wlba */
-    fwrite(disc_header, 1, 0x100, fp);
-    {
-        uint32_t tbl_sz = h->n_wbfs_sec * 2;
-        uint8_t *z = (uint8_t *)calloc(1, tbl_sz);
-        fwrite(z, 1, tbl_sz, fp);
-        free(z);
-    }
-
-    /* Pad to first WBFS sector boundary */
-    {
-        long pos = ftell(fp);
-        if (pos < (long)h->wbfs_sec_sz) {
-            uint32_t pad = h->wbfs_sec_sz - (uint32_t)pos;
-            uint8_t *z = (uint8_t *)calloc(1, pad);
-            fwrite(z, 1, pad, fp);
-            free(z);
-        }
+        uint8_t *block0 = (uint8_t *)calloc(1, h->wbfs_sec_sz);
+        if (!block0) { free(h->wlba); free(h); fclose(fp); return -4; }
+        fwrite(block0, 1, h->wbfs_sec_sz, fp);
+        free(block0);
     }
 
     *out = h;
@@ -387,7 +369,6 @@ WT_API int wbfs_write_sector(WbfsWriteHandle *h, uint32_t disc_idx,
 }
 
 WT_API int wbfs_write_finish(WbfsWriteHandle *h) {
-    uint8_t hdr[12];
     uint32_t n_hd_sec, i;
     uint64_t file_size;
     uint8_t *tbl;
@@ -400,53 +381,61 @@ WT_API int wbfs_write_finish(WbfsWriteHandle *h) {
     n_hd_sec = (uint32_t)(file_size / h->hd_sec_sz);
 
     /* Rewrite header with correct n_hd_sec */
-    fseek(h->fp, 0, SEEK_SET);
-    memset(hdr, 0, 12);
-    memcpy(hdr, "WBFS", 4);
-    write_be32(hdr + 4, n_hd_sec);
-    hdr[8] = 9;
-    hdr[9] = h->wbfs_sec_sz_s;
-    fwrite(hdr, 1, 12, h->fp);
-
-    /* Preserve or write INODE INFO into disc header */
-    if (h->has_inode) {
-        /* Update the header fields to match this new WBFS file */
-        h->inode.n_hd_sec = n_hd_sec;
-        h->inode.hd_sec_sz_s = 9;
-        h->inode.wbfs_sec_sz_s = h->wbfs_sec_sz_s;
-        inode_info_write(h->disc_header, &h->inode);
-    }
-
-    /* Rewrite disc header (with inode info if present) */
-    fseek(h->fp, (long)h->hd_sec_sz, SEEK_SET);
-    fwrite(h->disc_header, 1, 0x100, h->fp);
-
-    /* Rewrite wlba table */
-    tbl = (uint8_t *)malloc(h->n_wbfs_sec * 2);
-    for (i = 0; i < h->n_wbfs_sec; i++)
-        write_be16(tbl + i * 2, h->wlba[i]);
-    fwrite(tbl, 1, h->n_wbfs_sec * 2, h->fp);
-    free(tbl);
-
-    /* Generate and write FBT at the end of block 0 */
+    /* Compute disc_info_sz (aligned to hd_sec_sz) */
     {
-        uint32_t n_blk = h->next_file_sec;
-        fbt_bytes = (n_blk + 7) / 8;
-        fbt = (uint8_t *)calloc(1, fbt_bytes);
-        if (fbt) {
-            fbt_rebuild(fbt, fbt_bytes, n_blk, h->wlba, h->n_wbfs_sec);
+        uint32_t disc_info_raw = 0x100 + h->wlba_entries * 2;
+        uint32_t disc_info_sz = (disc_info_raw + h->hd_sec_sz - 1)
+                                & ~(h->hd_sec_sz - 1);
+        uint32_t max_disc = (h->wbfs_sec_sz / disc_info_sz) - 1;
+        uint32_t fbt_lba;
 
-            /* FBT lives at the last HD sector(s) of block 0 */
-            /* For simplicity, write it right after the wlba table */
-            /* The FBT position = hd_sec_sz aligned offset after disc info */
-            {
-                uint64_t pos = (uint64_t)h->hd_sec_sz + 0x100 + h->n_wbfs_sec * 2;
-                /* Align to next hd sector */
-                pos = (pos + h->hd_sec_sz - 1) & ~((uint64_t)h->hd_sec_sz - 1);
-                _fseeki64(h->fp, (__int64)pos, SEEK_SET);
-                fwrite(fbt, 1, fbt_bytes, h->fp);
+        /* n_hd_sec based on file size */
+        n_hd_sec = (uint32_t)(file_size / h->hd_sec_sz);
+
+        /* FBT at last sector of block 0 */
+        fbt_lba = h->wbfs_sec_sz / h->hd_sec_sz - 1;
+        fbt_bytes = (h->next_file_sec + 7) / 8;
+
+        /* Build block 0 in memory */
+        {
+            uint8_t *block0 = (uint8_t *)calloc(1, h->wbfs_sec_sz);
+            if (!block0) { fclose(h->fp); free(h->wlba); free(h); return -5; }
+
+            /* WBFS header at offset 0 */
+            memcpy(block0, "WBFS", 4);
+            write_be32(block0 + 4, n_hd_sec);
+            block0[8] = 9;  /* hd_sec_sz_s */
+            block0[9] = h->wbfs_sec_sz_s;
+            block0[10] = 1; /* wbfs_version */
+
+            /* Disc table: slot 0 occupied */
+            block0[12] = 1;
+
+            /* Preserve or write INODE INFO into disc header */
+            if (h->has_inode) {
+                h->inode.n_hd_sec = n_hd_sec;
+                h->inode.hd_sec_sz_s = 9;
+                h->inode.wbfs_sec_sz_s = h->wbfs_sec_sz_s;
+                inode_info_write(h->disc_header, &h->inode);
             }
-            free(fbt);
+
+            /* Disc info for slot 0 at offset hd_sec_sz */
+            memcpy(block0 + h->hd_sec_sz, h->disc_header, 0x100);
+
+            /* wlba table */
+            tbl = block0 + h->hd_sec_sz + 0x100;
+            for (i = 0; i < h->wlba_entries; i++)
+                write_be16(tbl + i * 2, h->wlba[i]);
+
+            /* FBT at fbt_lba */
+            fbt = block0 + (uint64_t)fbt_lba * h->hd_sec_sz;
+            fbt_rebuild(fbt, fbt_bytes, h->next_file_sec,
+                        h->wlba, h->wlba_entries);
+
+            /* Write entire block 0 */
+            fseek(h->fp, 0, SEEK_SET);
+            fwrite(block0, 1, h->wbfs_sec_sz, h->fp);
+            free(block0);
         }
     }
 
@@ -540,9 +529,9 @@ WT_API int convert_wbfs_to_iso(const char *wbfs_path, const char *iso_path,
     buf = (uint8_t *)malloc(rh->wbfs_sec_sz);
     if (!buf) { fclose(iso); wbfs_close(rh); return -2; }
 
-    /* Pre-allocate the full ISO file */
+    /* Pre-allocate the full ISO file using actual disc size */
     {
-        uint64_t iso_size = (uint64_t)rh->n_wbfs_sec << rh->wbfs_sec_sz_s;
+        uint64_t iso_size = rh->disc_size;
         _fseeki64(iso, (__int64)(iso_size - 1), SEEK_SET);
         fputc(0, iso);
     }
