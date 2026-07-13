@@ -4,11 +4,24 @@ A fast, C-backed Python GUI tool for converting between Wii disc image formats: 
 
 ## Features
 
-- **ISO <-> WBFS** conversion with bit-perfect round-trips (verified by `wit VERIFY` and `wwt CHECK`)
-- **Junk data regeneration** via deterministic Wii PRNG for perfect ISO reconstruction
-- **WBFS spec compliance** — correct FBT (Free Blocks Table), INODE INFO preservation, dual-layer support
-- **FBT repair-on-open** — rebuilds the Free Blocks Table from wlba tables, handling files from buggy tools
-- **Batch conversion** with folder scanning, checkboxes, and progress tracking
+- **Format Support**
+  - ISO, WBFS, and RVZ in any direction
+  - Multi-partition discs (update + data partitions with per-partition title keys)
+  - Dual-layer disc support (8 GB)
+- **WBFS**
+  - Bit-perfect round-trips (verified by `wit VERIFY` and `wwt CHECK`)
+  - Correct FBT (Free Blocks Table), INODE INFO preservation
+  - FBT repair-on-open — rebuilds from wlba tables, handling files from buggy tools
+- **RVZ**
+  - Full Dolphin-compatible reading with zstd decompression
+  - LFG junk expansion, hash exception application, partition re-encryption
+- **Accuracy**
+  - Junk data regeneration via deterministic Wii PRNG for perfect ISO reconstruction
+  - Encrypted zero-fill for unused partition sectors
+- **GUI**
+  - Batch conversion with folder scanning, checkboxes, and progress tracking
+  - Format-aware conversion settings
+  - Configurable output naming templates
 
 ## Requirements
 
@@ -47,6 +60,7 @@ wii-tools/
 │   ├── wbfs.py             # WBFS format reader/writer
 │   ├── iso.py              # ISO format reader/writer
 │   ├── rvz.py              # RVZ format reader/writer
+│   ├── lfg.py              # Lagged Fibonacci Generator (RVZ junk expansion)
 │   ├── partition.py        # Wii partition encryption/decryption
 │   └── discinfo.py         # Disc metadata, region detection, filename templates
 ├── build.py                # CMake build script
@@ -70,23 +84,40 @@ Output files were validated using [Wiimms ISO Tools](https://wit.wiimm.de/) v3.0
 - `wit DUMP` — displays full disc structure, partition layout, encryption status
 - `wwt CHECK` — validates WBFS structure: disc block allocation, FBT integrity, slot table
 
-### Test Matrix
+### Test Matrix (Armageddon — single partition, single layer)
 
 | Conversion | `wit VERIFY` | `wwt CHECK` | Dolphin | SHA-1 vs Original |
 |---|---|---|---|---|
 | ISO -> ISO | +OK | n/a | Boots | Identical |
 | ISO -> WBFS | +OK | No errors | Boots | Disc data identical (267 metadata bytes differ) |
+| ISO -> RVZ | n/a | n/a | n/a | Consistent round-trip |
 | WBFS -> ISO | +OK | n/a | Boots | Identical to original ISO |
 | WBFS -> WBFS | +OK | No errors | Boots | Disc data identical |
-| RVZ -> ISO | H2 hash error | n/a | No boot | Partition re-encryption issue (see below) |
-| RVZ -> WBFS | Disc not found | 3 errors | No boot | Partition data missing |
+| WBFS -> RVZ | n/a | n/a | n/a | Consistent round-trip |
+| RVZ -> ISO | +OK | n/a | Boots | Identical to original ISO |
+| RVZ -> WBFS | +OK | No errors | Boots | Disc data identical |
+| RVZ -> RVZ | n/a | n/a | n/a | Consistent round-trip |
+
+### Extended Test Matrix
+
+Tested across 6 games covering different configurations:
+
+| Game | Source | Type | wit VERIFY |
+|---|---|---|---|
+| Mortal Kombat: Armageddon (RKME5D) | ISO/WBFS/RVZ | Single layer, single partition | +OK all paths |
+| Mario Kart Wii (RMCE01) | ISO | Single layer, single partition | +OK all paths |
+| Super Smash Bros. Brawl (RSBE01) | ISO | **Dual layer** (8 GB), single partition | +OK all paths |
+| Sega Superstars Tennis (RT5P8P) | RVZ | Single layer, **multi-partition** (update + data) | +OK data partition |
+| RHKE18 | WBFS | Single layer, small (0.93 GB) | +OK all paths |
+| SOME01 | WBFS | Single layer, tiny (0.43 GB) | +OK all paths |
 
 ### Round-Trip SHA-1 Verification
 
-WBFS -> ISO produces a file with identical SHA-1 hash to the original ISO:
+WBFS -> ISO and RVZ -> ISO produce files with identical SHA-1 hash to the original ISO:
 ```
 Original ISO:  5048ca95f210f8ed7b79b1aa1d9a17b2624f6b05  (4,699,979,776 bytes)
 WBFS -> ISO:   5048ca95f210f8ed7b79b1aa1d9a17b2624f6b05  (4,699,979,776 bytes)
+RVZ  -> ISO:   5048ca95f210f8ed7b79b1aa1d9a17b2624f6b05  (4,699,979,776 bytes)
 ```
 
 ISO -> WBFS produces a file where all 1,967 disc data sectors are byte-identical to the original WBFS. The file-level SHA-1 differs due to 267 bytes of metadata in WBFS block 0 (see below).
@@ -107,9 +138,16 @@ Patched WBFS:   875e3a2679d934e6a9b4aba9f495d48e52ac753f  (identical to original
 
 This confirms the only difference is the old libwbfs allocation bug artifact — no disc data divergence exists.
 
-### RVZ Status
+### RVZ Implementation Notes
 
-RVZ -> ISO/WBFS conversion currently fails partition data re-encryption. The raw (non-partition) regions of the disc convert correctly. The partition data issue requires implementing Dolphin's full hash exception pipeline and Lagged Fibonacci Generator-based RVZ unpacking. See `FILE_FORMATS.md` for format details.
+RVZ reading required implementing several Dolphin-specific components:
+- **Lagged Fibonacci Generator** (LFG) for RVZ junk segment expansion (K=521, J=32 taps, XOR operation)
+- **Hash exception application** across 64-block disc clusters with correct alignment
+- **Partition re-encryption** with AES-128-CBC using per-partition title keys
+- **Multi-partition support** with separate title key decryption per partition
+- **Empty sector encryption** to produce valid encrypted zeros in unused partition regions
+
+See `FILE_FORMATS.md` for detailed format specifications.
 
 ## Credits and Acknowledgements
 

@@ -149,3 +149,212 @@ When creating an ISO from WBFS, the output file must be pre-allocated to the ful
 ### Junk detection: scrubbed vs unscrubbed ISOs
 
 Some ISOs have unused sectors filled with zeros ("scrubbed"), others with PRNG-generated junk data ("unscrubbed"). Both represent the same game data. When converting ISO -> WBFS, we check for both: `is_all_zero()` (fast memory scan) and `junk_compare()` (generates PRNG data and compares). This adds processing time but ensures maximum space savings regardless of scrub state.
+
+---
+
+## RVZ (Revolution Zip)
+
+A compressed Wii disc image format designed by the Dolphin Emulator team as a successor to WIA. RVZ strips hash data and junk sectors at the format level, then compresses the remaining data. The format is defined by Dolphin's source code (`Source/Core/DiscIO/WIABlob.cpp`).
+
+### File Layout
+
+```
+Offset 0x00:                          Header1 (0x48 bytes)
+Offset 0x48:                          Header2 (0xDC bytes)
+Offset partition_entries_offset:      Partition entries (uncompressed)
+Offset raw_data_entries_offset:       Raw data entries (zstd-compressed)
+Offset group_entries_offset:          Group entries (zstd-compressed)
+(variable):                           Group data blocks
+```
+
+### Header1 (0x48 = 72 bytes)
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0x00 | 4 | char[4] | Magic: `"RVZ\x01"` |
+| 0x04 | 4 | u32 BE | Version |
+| 0x08 | 4 | u32 BE | Version compatible (minimum reader version) |
+| 0x0C | 4 | u32 BE | Header2 size (0xDC) |
+| 0x10 | 20 | SHA-1 | Header2 hash |
+| 0x24 | 8 | u64 BE | ISO file size (uncompressed disc size) |
+| 0x2C | 8 | u64 BE | RVZ file size |
+| 0x34 | 20 | SHA-1 | Header1 hash (of bytes 0x00-0x33) |
+
+### Header2 (0xDC = 220 bytes, at file offset 0x48)
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0x00 | 4 | u32 BE | Disc type (1=GameCube, 2=Wii) |
+| 0x04 | 4 | u32 BE | Compression type (0=None, 1=Purge, 2=bzip2, 3=LZMA, 4=LZMA2, 5=zstd) |
+| 0x08 | 4 | s32 BE | Compression level |
+| 0x0C | 4 | u32 BE | Chunk size (typically 131072 = 128 KB) |
+| 0x10 | 128 | u8[0x80] | Disc header (first 0x80 bytes of the disc) |
+| 0x90 | 4 | u32 BE | Number of partition entries |
+| 0x94 | 4 | u32 BE | Partition entry size (bytes per entry) |
+| 0x98 | 8 | u64 BE | Partition entries file offset |
+| 0xA0 | 20 | SHA-1 | Partition entries hash |
+| 0xB4 | 4 | u32 BE | Number of raw data entries |
+| 0xB8 | 8 | u64 BE | Raw data entries file offset |
+| 0xC0 | 4 | u32 BE | Raw data entries size (compressed) |
+| 0xC4 | 4 | u32 BE | Number of group entries |
+| 0xC8 | 8 | u64 BE | Group entries file offset |
+| 0xD0 | 4 | u32 BE | Group entries size (compressed) |
+| 0xD4 | 1 | u8 | Compressor data size |
+| 0xD5 | 7 | u8[7] | Compressor data |
+
+### Partition Entry (48 bytes per entry)
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0x00 | 16 | u8[16] | Partition key (decrypted title key) |
+| 0x10 | 16 | — | Partition data entry 0 (H3 data, 4 fields x u32) |
+| 0x20 | 16 | — | Partition data entry 1 (sector data, 4 fields x u32) |
+
+Each partition data entry:
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0x00 | 4 | u32 BE | First sector |
+| 0x04 | 4 | u32 BE | Number of sectors |
+| 0x08 | 4 | u32 BE | Group index (into group entries table) |
+| 0x0C | 4 | u32 BE | Number of groups |
+
+### Raw Data Entry (24 bytes each)
+
+Describes contiguous regions of unencrypted disc data (disc header area, partition table, end-of-disc padding).
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0x00 | 8 | u64 BE | Disc offset (where this data belongs in the ISO) |
+| 0x08 | 8 | u64 BE | Data size (total bytes in this region) |
+| 0x10 | 4 | u32 BE | Group index (first group in group entries table) |
+| 0x14 | 4 | u32 BE | Number of groups |
+
+### Group Entry (12 bytes each)
+
+Each group holds one chunk of disc data (typically 128 KB for raw data, or 64 sectors for partition data).
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0x00 | 4 | u32 BE | Data offset (file offset >> 2, must shift left by 2) |
+| 0x04 | 4 | u32 BE | Data size (bit 31: SET=compressed, CLEAR=raw uncompressed) |
+| 0x08 | 4 | u32 BE | RVZ packed size (0 = no RVZ packing, >0 = contains junk segments) |
+
+- `data_size = 0` means the group is empty (all junk or unused)
+- Actual compressed size = `data_size & 0x7FFFFFFF`
+- When `data_size` bit 31 is set, the data is compressed using `compression_type` from Header2
+- When bit 31 is clear, the data is stored raw (but may still need RVZ unpacking)
+
+### Table Compression
+
+Raw data entries and group entries are **zstd-compressed** in the file. The `*_size` fields in Header2 are the compressed sizes. Partition entries are stored uncompressed.
+
+### RVZ Packing (Junk Segment Encoding)
+
+When `rvz_packed_size > 0` in a group entry, the decompressed group data contains an RVZ-packed stream. This is a sequence of segments:
+
+```
+For each segment:
+  u32 BE  size_header
+    - bit 31 clear: DATA segment (followed by `size` literal bytes)
+    - bit 31 set:   JUNK segment (followed by 68-byte LFG seed)
+  size = size_header & 0x7FFFFFFF
+```
+
+Data segments contain literal disc data. Junk segments contain a 68-byte seed for the Lagged Fibonacci Generator (LFG), which regenerates the deterministic junk data that was stripped during RVZ creation.
+
+### Lagged Fibonacci Generator (LFG)
+
+Used to regenerate junk data from 68-byte seeds stored in RVZ junk segments.
+
+**Parameters**: K=521, J=32, XOR operation.
+
+**Seed**: 17 big-endian u32 words (68 bytes).
+
+**Initialization**:
+1. Load 17 seed words into `buffer[0..16]`
+2. Expand to 521 words: `buffer[i] = ((buffer[i-17] << 23) ^ (buffer[i-16] >> 9) ^ buffer[i-1]) & 0xFFFFFFFF` for i = 17..520
+3. Byte-swap and bit-shift: `buffer[i] = bswap32((buffer[i] & 0xFF00FFFF) | ((buffer[i] >> 2) & 0x00FF0000))`
+4. Run 4 forward rounds
+
+**Forward round**: XOR taps across the buffer:
+```
+for i in 0..31:   buffer[i] ^= buffer[i + 489]
+for i in 32..520: buffer[i] ^= buffer[i - 32]
+```
+
+**Output**: Buffer contents read as little-endian u32 words, yielding 2084 bytes per round. Advance position by byte count consumed; trigger a new forward round when the buffer is exhausted.
+
+**Disc offset alignment**: The LFG output position must be aligned to `disc_offset % 0x8000` before generating bytes. For partition data, the disc offset is sector-relative using `DATA_PER_SECTOR` (0x7C00) stride, not `SECTOR_SIZE` (0x8000).
+
+### Hash Exceptions
+
+Partition data groups in RVZ include a hash exception header before the sector data. Hash exceptions record SHA-1 hashes that differ from what would be computed from the decrypted data — typically padding areas in the hash block that contain non-zero values on the original disc.
+
+**Exception list format** (prepended to each partition group's decompressed data):
+
+```
+u16 BE  n_exceptions
+For each exception (22 bytes):
+  u16 BE  offset    (linear byte offset across all 64 blocks' hash areas)
+  u8[20]  sha1_hash (the hash value to place at that offset)
+```
+
+The offset is linear across all 64 blocks in a cluster: block `i` starts at `i * 0x400`, so offset 0x400 is byte 0 of block 1's hash area.
+
+**Important**: For uncompressed groups (no zstd magic detected), the data after the exception list must be aligned to a 4-byte boundary: `data_start = (2 + n_exceptions * 22 + 3) & ~3`.
+
+Exceptions are applied AFTER recomputing H0/H1/H2 hashes and BEFORE AES encryption. This is critical for reproducing the original encrypted partition data exactly.
+
+### Partition Data Reconstruction (RVZ to ISO)
+
+Converting RVZ partition data back to encrypted ISO sectors requires:
+
+1. **Decompress** the group data (zstd or other)
+2. **Parse hash exceptions** from the header
+3. **RVZ unpack** the remaining data (expand junk segments via LFG)
+4. **Accumulate** decrypted sector data into 64-sector clusters (aligned to partition data start)
+5. **Compute hashes**: H0 (SHA-1 per 0x400-byte data block, 31 per sector), H1 (SHA-1 of each block's H0 array, 8 per subgroup), H2 (SHA-1 of each subgroup's H1 array, 8 per cluster)
+6. **Apply hash exceptions** at their linear offsets within the hash blocks
+7. **AES-128-CBC encrypt**: Hash block with IV=zeros, data block with IV=encrypted_hash[0x3D0:0x3E0]
+8. **Fill gaps** between partitions with encrypted zero sectors (not raw zeros)
+
+The cluster alignment must be relative to the partition's data start offset, not the absolute disc offset. For a sector at absolute position `abs_off`, the cluster-relative position is `(abs_off - partition_data_start) / SECTOR_SIZE % 64`.
+
+### Multi-Partition Discs
+
+Some Wii discs have multiple partitions (e.g., an update partition and a data partition). Each partition entry in the RVZ has its own title key. The partition data entries reference different ranges of group entries. When reconstructing, each partition must use its own title key for encryption.
+
+The title key is obtained by decrypting the encrypted key from the partition's ticket using AES-128-CBC with the Wii common key and the title ID as IV.
+
+---
+
+## Gotchas and Implementation Notes (RVZ-specific)
+
+### data_offset is shifted right by 2
+
+Group entry `data_offset` stores `file_offset >> 2`. Must shift left by 2 to get the actual file byte offset. This is an RVZ optimization to fit larger offsets into 32-bit fields.
+
+### Bit 31 semantics on data_size
+
+`data_size` bit 31 SET means the data IS compressed (use `compression_type` from Header2 to decompress). Bit 31 CLEAR means the data is stored raw. However, even with bit 31 clear, always check for the zstd magic bytes (`0x28B52FFD`) at the start of the data — some groups may be compressed regardless of the flag.
+
+### Exception parsing must happen BEFORE RVZ unpack
+
+The decompressed group data layout is: `[exception header] [packed/raw sector data]`. Parse and strip the exception header first, then apply RVZ unpacking (junk expansion) to the remaining data. Applying RVZ unpack to the full blob (including exception bytes) corrupts the exception list.
+
+### Cluster alignment is partition-relative
+
+When encrypting, align 64-sector clusters relative to the partition's data start offset, not the absolute disc offset. Getting this wrong produces valid-looking but incorrectly encrypted sectors that fail `wit VERIFY`.
+
+### Chunk-aligned vs RDE-relative group positioning
+
+When iterating raw data entries, groups can be positioned two ways:
+- **Chunk-aligned**: `disc_off = (rde.data_offset // chunk) * chunk + gi * chunk` — includes padding before the RDE start
+- **RDE-relative**: `disc_off = rde.data_offset + gi * chunk` — starts exactly at the RDE offset
+
+Detection: if `rde.n_groups * chunk > rde.data_size`, the groups are chunk-aligned (the extra space accounts for pre-RDE padding). Otherwise, they are RDE-relative.
+
+### Empty partition sectors must be encrypted
+
+When reconstructing an ISO from RVZ, sectors within a partition's data range that have no corresponding RVZ group data must be filled with **encrypted zeros**, not raw zeros. A real ISO has AES-encrypted zero sectors in these gaps. Writing raw zeros causes `wit VERIFY` to fail on those sectors.

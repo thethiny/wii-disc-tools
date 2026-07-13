@@ -3,8 +3,9 @@ from .iso import IsoReader, IsoWriter
 from .rvz import (RvzReader, RvzWriter, COMP_ZSTD, COMP_NAMES,
                   _compress_data, _decompress_group_data)
 from .native import get_native
-from .partition import (encrypt_partition_sectors, decrypt_title_key,
-                        SECTOR_SIZE, DATA_PER_SECTOR, HASH_SIZE as HASH_SZ)
+from .partition import (encrypt_group, decrypt_title_key,
+                        SECTOR_SIZE, DATA_PER_SECTOR, HASH_SIZE as HASH_SZ,
+                        BLOCKS_PER_GROUP)
 
 DEFAULT_CHUNK = 131072  # 128 KB
 DEFAULT_SEC_SHIFT = 21  # 2 MB
@@ -229,6 +230,21 @@ def _get_partition_keys(reader):
     return partitions
 
 
+def _fill_encrypted_zeros(writer, title_key, part_start_sec, gap_start, gap_end):
+    sec = gap_start
+    while sec < gap_end:
+        rel = sec
+        pic = rel % BLOCKS_PER_GROUP
+        n = min(BLOCKS_PER_GROUP - pic, gap_end - sec)
+        cluster_data = b'\x00' * (BLOCKS_PER_GROUP * DATA_PER_SECTOR)
+        encrypted = encrypt_group(cluster_data, title_key, [])
+        out_off = pic * SECTOR_SIZE
+        out_len = n * SECTOR_SIZE
+        abs_sec = part_start_sec + sec
+        writer.write_at(abs_sec * SECTOR_SIZE, encrypted[out_off:out_off + out_len])
+        sec += n
+
+
 def rvz_to_iso(rvz_path, iso_path, opts=None, cancel=None):
     if opts is None:
         opts = ConversionOptions()
@@ -262,63 +278,121 @@ def rvz_to_iso(rvz_path, iso_path, opts=None, cancel=None):
             partitions = _get_partition_keys(reader)
 
             # Step 3: Write partition data (re-encrypted)
-            # Batch 4-sector RVZ groups into 64-sector disc clusters
+            # Must align to 64-sector disc cluster boundaries
             import struct as _st
-            for pe in reader.partition_entries:
+            for pe_idx, pe in enumerate(reader.partition_entries):
+                title_key = None
+                if pe_idx < len(partitions):
+                    title_key = partitions[pe_idx]['title_key']
+                if title_key is None:
+                    continue
+
                 for de in pe.data_entries:
                     if de.n_groups == 0:
                         continue
 
-                    title_key = partitions[0]['title_key'] if partitions else None
-                    part_data_off = partitions[0]['data_offset'] if partitions else 0
-                    if title_key is None:
-                        continue
-
                     secs_per_group = de.n_sectors // de.n_groups
-                    groups_per_cluster = 64 // secs_per_group
 
-                    cluster_buf = bytearray()
-                    cluster_exceptions = []
-                    groups_in_cluster = 0
+                    # Read ALL sector data and exceptions for this data entry
+                    all_data = bytearray()
+                    all_exceptions = []
 
                     for gi in range(de.n_groups):
                         if cancel and cancel():
                             return
 
                         grp_idx = de.group_index + gi
-                        data = reader.read_group(grp_idx)
+                        grp_data_off = gi * secs_per_group * DATA_PER_SECTOR
+                        exc_list, sector_data = reader.read_group(
+                            grp_idx, disc_offset=grp_data_off, parse_exceptions=True)
 
-                        if data is not None:
-                            n_exc = _st.unpack_from('>H', data, 0)[0]
-                            exc_size = 2 + n_exc * 22
-                            for ei in range(n_exc):
-                                eo = 2 + ei * 22
-                                exc_off = _st.unpack_from('>H', data, eo)[0]
-                                exc_hash = bytes(data[eo+2:eo+22])
-                                adj_off = exc_off + groups_in_cluster * secs_per_group * HASH_SZ
-                                cluster_exceptions.append((adj_off, exc_hash))
-                            cluster_buf.extend(data[exc_size:])
+                        grp_offset_in_de = gi * secs_per_group
+
+                        if sector_data is not None:
+                            for exc_off, exc_hash in exc_list:
+                                block_in_grp = exc_off // HASH_SZ
+                                off_in_block = exc_off % HASH_SZ
+                                abs_block = grp_offset_in_de + block_in_grp
+                                all_exceptions.append((abs_block * HASH_SZ + off_in_block, exc_hash))
+                            all_data.extend(sector_data)
                         else:
-                            cluster_buf.extend(b'\x00' * (secs_per_group * DATA_PER_SECTOR))
-
-                        groups_in_cluster += 1
-
-                        if groups_in_cluster >= groups_per_cluster or gi == de.n_groups - 1:
-                            n_secs = groups_in_cluster * secs_per_group
-                            encrypted = encrypt_partition_sectors(
-                                bytes(cluster_buf), title_key, n_secs,
-                                cluster_exceptions)
-                            sec_idx = de.first_sector + (gi + 1 - groups_in_cluster) * secs_per_group
-                            disc_off = sec_idx * SECTOR_SIZE
-                            writer.write_at(disc_off, encrypted)
-
-                            cluster_buf = bytearray()
-                            cluster_exceptions = []
-                            groups_in_cluster = 0
+                            all_data.extend(b'\x00' * (secs_per_group * DATA_PER_SECTOR))
 
                         done += 1
-                        if done % 100 == 0 or done == total_groups:
-                            yield done, total_groups, f"Group {done}/{total_groups}"
+                        if done % 200 == 0:
+                            yield done, total_groups, f"Reading partition {done}/{total_groups}"
+
+                    # Encrypt in 64-sector clusters relative to partition data start
+                    first_sec = de.first_sector
+                    total_secs = de.n_sectors
+
+                    sec = 0
+                    while sec < total_secs:
+                        pos_in_cluster = sec % BLOCKS_PER_GROUP
+                        secs_in_cluster = min(BLOCKS_PER_GROUP - pos_in_cluster, total_secs - sec)
+                        abs_sec = first_sec + sec
+
+                        # Build 64-sector buffer with our data at the right position
+                        cluster_data = bytearray(BLOCKS_PER_GROUP * DATA_PER_SECTOR)
+                        src_off = sec * DATA_PER_SECTOR
+                        dst_off = pos_in_cluster * DATA_PER_SECTOR
+                        cluster_data[dst_off:dst_off + secs_in_cluster * DATA_PER_SECTOR] = \
+                            all_data[src_off:src_off + secs_in_cluster * DATA_PER_SECTOR]
+
+                        # Collect exceptions for this disc cluster, adjusting offsets
+                        cluster_exc = []
+                        for exc_abs_off, exc_hash in all_exceptions:
+                            exc_block = exc_abs_off // HASH_SZ
+                            exc_local = exc_abs_off % HASH_SZ
+                            if sec <= exc_block < sec + secs_in_cluster:
+                                new_block = (exc_block - sec) + pos_in_cluster
+                                cluster_exc.append((new_block * HASH_SZ + exc_local, exc_hash))
+
+                        encrypted = encrypt_group(bytes(cluster_data), title_key, cluster_exc)
+
+                        # Write only our sectors from the encrypted output
+                        out_off = pos_in_cluster * SECTOR_SIZE
+                        out_len = secs_in_cluster * SECTOR_SIZE
+                        disc_off = abs_sec * SECTOR_SIZE
+                        writer.write_at(disc_off, encrypted[out_off:out_off + out_len])
+
+                        sec += secs_in_cluster
+
+                    yield done, total_groups, f"Partition done"
+
+            # Step 4: Fill gaps in partition data with encrypted zeros
+            if partitions:
+                for pi in partitions:
+                    part_start_sec = pi['data_offset'] // SECTOR_SIZE
+                    part_total_secs = pi['data_size'] // SECTOR_SIZE
+                    if part_total_secs == 0:
+                        continue
+                    part_end_sec = part_start_sec + part_total_secs
+
+                    # Covered ranges within THIS partition only
+                    covered_ranges = []
+                    for pentry in reader.partition_entries:
+                        for de in pentry.data_entries:
+                            de_start = de.first_sector
+                            de_end = de_start + de.n_sectors
+                            if de_start >= part_start_sec and de_end <= part_end_sec:
+                                covered_ranges.append((de_start, de_end))
+                    covered_ranges.sort()
+
+                    cursor = part_start_sec
+                    for rng_start, rng_end in covered_ranges:
+                        if rng_start > cursor:
+                            _fill_encrypted_zeros(
+                                writer, pi['title_key'],
+                                part_start_sec, cursor - part_start_sec,
+                                rng_start - part_start_sec)
+                        cursor = max(cursor, rng_end)
+
+                    if cursor < part_end_sec:
+                        _fill_encrypted_zeros(
+                            writer, pi['title_key'],
+                            part_start_sec, cursor - part_start_sec,
+                            part_total_secs)
 
 
 # ---- Path 5: WBFS -> RVZ (DIRECT) ----
@@ -384,79 +458,26 @@ def wbfs_to_rvz(wbfs_path, rvz_path, opts=None, cancel=None):
             writer.finalize()
 
 
-# ---- Path 6: RVZ -> WBFS (DIRECT) ----
+# ---- Path 6: RVZ -> WBFS (via ISO intermediary) ----
 
 def rvz_to_wbfs(rvz_path, wbfs_path, opts=None, cancel=None):
     if opts is None:
         opts = ConversionOptions()
+    import tempfile, os
+    native = get_native()
 
-    with RvzReader(rvz_path) as reader:
-        disc_size = reader.disc_size
-        disc_hdr_100 = reader.disc_header[:0x80].ljust(0x100, b'\x00')
-        chunk = reader.chunk_size
-        sec_sz = 1 << opts.sec_shift
-        n_sec = disc_size // sec_sz
+    tmp_iso = wbfs_path + '.tmp.iso'
+    try:
+        total = 2
+        for done, t, msg in rvz_to_iso(rvz_path, tmp_iso, opts, cancel):
+            yield done, t * 2, f"RVZ->ISO: {msg}"
 
-        # Build map: for each WBFS sector, which groups does it span?
-        # And read group data to reconstruct sectors
-        total = n_sec
-        sector_buf = bytearray(sec_sz)
-
-        with WbfsWriter(wbfs_path, disc_hdr_100, disc_size, opts.sec_shift) as writer:
-            for sec_idx in range(n_sec):
-                if cancel and cancel():
-                    return
-
-                sec_off = sec_idx * sec_sz
-                sec_end = sec_off + sec_sz
-
-                # Find which raw_data entries and groups cover this sector
-                has_data = False
-                memoryview(sector_buf)[:] = b'\x00' * sec_sz
-
-                for rde in reader.raw_data_entries:
-                    rde_end = rde.data_offset + rde.data_size
-                    if rde.data_offset >= sec_end or rde_end <= sec_off:
-                        continue
-
-                    # Walk groups in this raw_data entry
-                    grp_disc_off = rde.data_offset
-                    for gi in range(rde.n_groups):
-                        grp_idx = rde.group_index + gi
-                        ge = reader.group_entries[grp_idx]
-
-                        if ge.data_size == 0:
-                            grp_disc_off += chunk
-                            continue
-
-                        grp_end = grp_disc_off + chunk
-
-                        if grp_disc_off >= sec_end or grp_end <= sec_off:
-                            data = reader.read_group(grp_idx)
-                            if data:
-                                grp_disc_off += len(data)
-                            else:
-                                grp_disc_off += chunk
-                            continue
-
-                        data = reader.read_group(grp_idx)
-                        if data:
-                            # Copy overlapping region into sector_buf
-                            copy_start = max(grp_disc_off, sec_off)
-                            copy_end = min(grp_disc_off + len(data), sec_end)
-                            src_off = copy_start - grp_disc_off
-                            dst_off = copy_start - sec_off
-                            length = copy_end - copy_start
-                            sector_buf[dst_off:dst_off+length] = data[src_off:src_off+length]
-                            has_data = True
-                            grp_disc_off += len(data)
-                        else:
-                            grp_disc_off += chunk
-
-                if has_data:
-                    writer.write_sector(sec_idx, bytes(sector_buf))
-
-                yield sec_idx + 1, total, f"Sector {sec_idx+1}/{total}"
+        native.convert_iso_to_wbfs(tmp_iso, wbfs_path, opts.disc_size,
+                                   opts.sec_shift, None)
+        yield total, total, "Done"
+    finally:
+        if os.path.exists(tmp_iso):
+            os.remove(tmp_iso)
 
 
 # Dispatch table

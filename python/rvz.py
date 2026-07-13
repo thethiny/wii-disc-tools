@@ -97,9 +97,9 @@ def _decompress_table(f, offset, compressed_size):
     return dctx.decompress(compressed, max_output_size=16 * 1024 * 1024)
 
 
-def _rvz_unpack(data, packed_size, chunk_size):
-    # TODO: implement LFG-based junk segment expansion
-    return data
+def _rvz_unpack(data, packed_size, data_offset):
+    from .lfg import rvz_unpack
+    return rvz_unpack(data, data_offset)
 
 
 ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'
@@ -204,10 +204,10 @@ class RvzReader:
     def chunk_size(self):
         return self.header2.chunk_size
 
-    def read_group(self, group_idx):
+    def read_group(self, group_idx, disc_offset=0, parse_exceptions=False):
         ge = self.group_entries[group_idx]
         if ge.data_size == 0:
-            return None
+            return ([], None) if parse_exceptions else None
 
         file_offset = ge.data_offset << 2
         self._f.seek(file_offset)
@@ -216,11 +216,32 @@ class RvzReader:
         decompressed = _decompress_group_data(
             compressed, self.header2.compression_type, self.header2.chunk_size)
 
-        if ge.rvz_packed_size > 0:
-            decompressed = _rvz_unpack(decompressed, ge.rvz_packed_size,
-                                       self.header2.chunk_size)
+        # Parse exception lists BEFORE RVZ unpack (Dolphin's order)
+        was_compressed = len(compressed) >= 4 and compressed[:4] == ZSTD_MAGIC
+        exceptions = []
+        data_start = 0
+        if parse_exceptions:
+            import struct as _st
+            n_exc = _st.unpack_from('>H', decompressed, 0)[0]
+            data_start = 2 + n_exc * 22
+            if not was_compressed:
+                data_start = (data_start + 3) & ~3
+            for i in range(n_exc):
+                eo = 2 + i * 22
+                exc_off = _st.unpack_from('>H', decompressed, eo)[0]
+                exc_hash = bytes(decompressed[eo + 2:eo + 22])
+                exceptions.append((exc_off, exc_hash))
 
-        return decompressed
+        sector_data = decompressed[data_start:]
+
+        if ge.rvz_packed_size > 0:
+            sector_data = _rvz_unpack(sector_data, ge.rvz_packed_size,
+                                      disc_offset)
+
+        if parse_exceptions:
+            return (exceptions, sector_data)
+        else:
+            return sector_data
 
     def iter_disc_data(self, progress_cb=None):
         total_groups = self.header2.n_group_entries
@@ -228,14 +249,18 @@ class RvzReader:
 
         for rde in self.raw_data_entries:
             chunk = self.header2.chunk_size
-            # Groups are chunk-aligned; the first group may start before data_offset
-            disc_off = (rde.data_offset // chunk) * chunk
+            has_padding = rde.n_groups * chunk > rde.data_size
+
             for gi in range(rde.n_groups):
                 group_idx = rde.group_index + gi
-                data = self.read_group(group_idx)
-                yield disc_off, data
 
-                disc_off += len(data) if data else chunk
+                if has_padding:
+                    disc_off = (rde.data_offset // chunk) * chunk + gi * chunk
+                else:
+                    disc_off = rde.data_offset + gi * chunk
+
+                data = self.read_group(group_idx, disc_offset=disc_off)
+                yield disc_off, data
 
                 done += 1
                 if progress_cb:
